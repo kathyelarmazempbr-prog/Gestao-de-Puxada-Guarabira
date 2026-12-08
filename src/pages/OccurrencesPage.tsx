@@ -89,11 +89,12 @@ export function OccurrencesPage({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
         <div>
-          <h2 className="text-2xl font-bold text-white tracking-tight">Registro de Ocorrências</h2>
-          <p className="text-sm text-slate-400 mt-0.5">
-            Atrasos, intercorrências mecânicas, operacionais ou de descarga vinculadas às viagens
+          <span className="text-[11px] font-bold text-amber-400 tracking-wider uppercase">Controle de Incidentes / Operações</span>
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mt-0.5">Gestão de Ocorrências</h2>
+          <p className="text-xs sm:text-sm text-slate-400 mt-1">
+            <span className="tabular-nums font-semibold text-slate-200">{filtered.length}</span> intercorrências registradas · Atrasos, falhas mecânicas e desvios operacionais
           </p>
         </div>
 
@@ -102,7 +103,7 @@ export function OccurrencesPage({
             aria-label="Filtrar por tipo de ocorrência"
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
-            className="rounded-xl bg-[#0B1736] border border-blue-500/25 px-3.5 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+            className="rounded-xl bg-[#091122] border border-white/10 px-3.5 py-2 text-xs text-slate-100 focus:border-blue-400 focus:outline-none"
           >
             <option value="ALL" className="bg-[#08132B]">Todos os tipos</option>
             {(Object.keys(OCCURRENCE_TYPE_LABELS) as OccurrenceType[]).map((t) => (
@@ -118,7 +119,7 @@ export function OccurrencesPage({
               disabled={trips.length === 0}
               onClick={openNew}
               title={trips.length === 0 ? 'Cadastre uma viagem primeiro' : undefined}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-gradient-to-r from-[#1D4ED8] to-[#06B6D4] hover:from-[#2563EB] hover:to-[#22D3EE] disabled:opacity-50 rounded-xl shadow-md shadow-blue-950/40 transition-all whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-xl shadow-sm transition-all whitespace-nowrap cursor-pointer"
             >
               <Plus className="h-4 w-4" />
               Registrar Ocorrência

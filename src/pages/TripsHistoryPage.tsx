@@ -239,11 +239,14 @@ export function TripsHistoryPage({
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-white tracking-tight">Histórico de Viagens</h2>
-          <p className="text-sm text-slate-400 mt-0.5">
-            Base operacional central ({filteredTrips.length}{' '}
-            {filteredTrips.length === 1 ? 'viagem encontrada' : 'viagens encontradas'})
-          </p>
+          <div className="flex items-center gap-2 text-xs text-blue-400 font-semibold tracking-wider uppercase">
+            <span>Operação & Rastreabilidade</span>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="text-slate-400 font-mono tabular-nums">{filteredTrips.length} viagem(ns)</span>
+          </div>
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mt-0.5">
+            Histórico de Viagens
+          </h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">

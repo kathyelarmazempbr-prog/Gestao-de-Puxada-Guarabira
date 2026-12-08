@@ -159,15 +159,15 @@
         "produtosStoragePath": { "type": "string", "maxLength": 500 },
         "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "driverUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
         "driverCode": { "type": "string", "minLength": 1, "maxLength": 40 },
         "driverName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "factoryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "factoryId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
         "factoryCode": { "type": "string", "minLength": 1, "maxLength": 40 },
         "factoryName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "factoryUf": { "type": "string", "minLength": 2, "maxLength": 2 },
         "vehicleId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
-        "vehiclePlate": { "type": "string", "maxLength": 16, "pattern": "^(|.{5,16})$" },
+        "vehiclePlate": { "type": "string", "maxLength": 16 },
         "status": {
           "type": "string",
           "enum": [
@@ -223,6 +223,9 @@
         "isIncomplete": { "type": "boolean" },
         "importPendingFields": { "type": "array", "items": { "type": "string", "maxLength": 40 } },
         "importWarnings": { "type": "array", "items": { "type": "string", "maxLength": 200 } },
+        "driverVinculado": { "type": "boolean" },
+        "vehicleVinculado": { "type": "boolean" },
+        "factoryVinculado": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -383,6 +386,10 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "importType": { "type": "string", "enum": ["TRIPS", "MOVEMENTS", "MILEAGE", "MEALS", "PRODUCTIVITY"] },
+        "status": {
+          "type": "string",
+          "enum": ["PROCESSANDO", "CONCLUIDO", "CONCLUIDO_COM_PENDENCIAS", "CONCLUIDO_PARCIALMENTE", "ERRO"]
+        },
         "fileName": { "type": "string", "minLength": 1, "maxLength": 255 },
         "totalRows": { "type": "number" },
         "insertedCount": { "type": "number" },
@@ -391,13 +398,15 @@
         "errorCount": { "type": "number" },
         "pendingCount": { "type": "number" },
         "warningCount": { "type": "number" },
+        "persistedTripsCount": { "type": "number" },
         "periodLabels": { "type": "array", "items": { "type": "string", "maxLength": 24 } },
         "sheetsProcessed": { "type": "array", "items": { "type": "string", "maxLength": 80 } },
         "summary": { "type": "string", "minLength": 1, "maxLength": 600 },
         "warnings": { "type": "array", "items": { "type": "string", "maxLength": 300 } },
         "importedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "importedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id",

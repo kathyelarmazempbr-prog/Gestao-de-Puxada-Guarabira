@@ -1155,6 +1155,8 @@ export interface ImportRowPreview {
   matchedDriver?: { id: string; code: string; name: string };
   matchedFactory?: { id: string; code: string; name: string; uf: string };
   matchedVehicle?: { id: string; plate: string };
+  driverPendingAssociation?: boolean;
+  factoryPendingAssociation?: boolean;
   vehiclePendingAssociation?: boolean;
   rejectionReason?: string;
   issues: ImportDiagnosticIssue[];
@@ -1166,6 +1168,8 @@ export interface ImportPreviewReport {
   readyInsertCount: number;
   readyUpdateCount: number;
   pendingAlertCount: number;
+  pendingDriverCount?: number;
+  pendingFactoryCount?: number;
   pendingVehicleCount: number;
   warningCount: number;
   duplicateCount: number;
@@ -1259,6 +1263,8 @@ export function validateAndPreviewImportRows(params: {
   let readyInsertCount = 0;
   let readyUpdateCount = 0;
   let pendingAlertCount = 0;
+  let pendingDriverCount = 0;
+  let pendingFactoryCount = 0;
   let pendingVehicleCount = 0;
   let warningCount = 0;
   let duplicateCount = 0;
@@ -1313,6 +1319,8 @@ export function validateAndPreviewImportRows(params: {
           | 'matchedDriver'
           | 'matchedFactory'
           | 'matchedVehicle'
+          | 'driverPendingAssociation'
+          | 'factoryPendingAssociation'
           | 'vehiclePendingAssociation'
           | 'rejectionReason'
         >
@@ -1323,6 +1331,8 @@ export function validateAndPreviewImportRows(params: {
         if (status === 'READY_INSERT') readyInsertCount += 1;
         else readyUpdateCount += 1;
         if (rowPendingFields.length > 0) pendingAlertCount += 1;
+        if (extra?.driverPendingAssociation) pendingDriverCount += 1;
+        if (extra?.factoryPendingAssociation) pendingFactoryCount += 1;
         if (extra?.vehiclePendingAssociation) pendingVehicleCount += 1;
         if (rowWarnings.length > 0) warningCount += 1;
         if (extra?.matchedDriver) linkedDriverIds.add(extra.matchedDriver.id);
@@ -1380,9 +1390,7 @@ export function validateAndPreviewImportRows(params: {
         detectedIsoDates.push(effectiveBaseDateKey);
       }
 
-      const rejectionReasons: string[] = [];
-
-      // 1. Official Driver Matching (strict by COD MOTORISTA when column is mapped or value supplied)
+      // 1. Official Driver Matching (unregistered driver is imported with pending link, NEVER rejected)
       const drvCode = mappedValues.driverCode;
       const drvNameRaw = mappedValues.driverRef;
       const hasDriverCodeCol = Boolean(mapping.driverCode);
@@ -1392,19 +1400,21 @@ export function validateAndPreviewImportRows(params: {
           : undefined
         : findDriverMatch(drvNameRaw, drivers, undefined, auxInputs, users, true);
 
+      const driverPendingAssociation = !matchedDrv;
       if (!matchedDrv) {
+        rowPendingFields.push('driverLink');
         const reason = hasDriverCodeCol && !drvCode
-          ? 'Código do motorista (COD MOTORISTA) não informado na linha.'
+          ? 'Código do motorista não informado — importado com vínculo pendente.'
           : drvCode
-          ? `Motorista código "${drvCode}" não encontrado no cadastro oficial do Firebase.`
-          : `Motorista "${drvNameRaw || '(vazio)'}" não encontrado no cadastro oficial do Firebase.`;
-        rejectionReasons.push(reason);
+          ? `Motorista código "${drvCode}" não cadastrado no Firebase — importado com vínculo pendente para associação automática.`
+          : `Motorista "${drvNameRaw || '(não informado)'}" não cadastrado no Firebase — importado com vínculo pendente.`;
+        rowWarnings.push(reason);
         addIssue(
-          'ERRO_CRITICO',
+          'PENDENCIA',
           mapping.driverCode || mapping.driverRef || 'COD MOTORISTA',
           drvCode || drvNameRaw,
           reason,
-          'Cadastre o motorista ou corrija o COD MOTORISTA para corresponder a uma matrícula oficial existente no Firebase.'
+          'Cadastre o motorista com este código no Firebase para vincular automaticamente.'
         );
       } else if (drvNameRaw && areNamesNoticeablyDifferent(drvNameRaw, matchedDrv.name)) {
         const msg = `Conferência: nome na planilha ("${drvNameRaw}") difere do cadastro oficial ("${matchedDrv.name}") para código ${matchedDrv.code}.`;
@@ -1418,7 +1428,7 @@ export function validateAndPreviewImportRows(params: {
         );
       }
 
-      // 2. Official Factory Matching (strict by COD FÁBRICA when column is mapped or value supplied)
+      // 2. Official Factory Matching (unregistered factory is imported with pending link, NEVER rejected)
       const facCode = mappedValues.factoryCode;
       const facNameRaw = mappedValues.factoryRef;
       const hasFactoryCodeCol = Boolean(mapping.factoryCode);
@@ -1428,19 +1438,21 @@ export function validateAndPreviewImportRows(params: {
           : undefined
         : findFactoryMatch(facNameRaw, factories, undefined, auxInputs, true);
 
+      const factoryPendingAssociation = !matchedFac;
       if (!matchedFac) {
+        rowPendingFields.push('factoryLink');
         const reason = hasFactoryCodeCol && !facCode
-          ? 'Código da fábrica (COD FÁBRICA) não informado na linha.'
+          ? 'Código da fábrica não informado — importada com vínculo pendente.'
           : facCode
-          ? `Fábrica código "${facCode}" não encontrada no cadastro oficial do Firebase.`
-          : `Fábrica "${facNameRaw || '(vazio)'}" não encontrada no cadastro oficial do Firebase.`;
-        rejectionReasons.push(reason);
+          ? `Fábrica código "${facCode}" não cadastrada no Firebase — importada com vínculo pendente para associação automática.`
+          : `Fábrica "${facNameRaw || '(não informada)'}" não cadastrada no Firebase — importada com vínculo pendente.`;
+        rowWarnings.push(reason);
         addIssue(
-          'ERRO_CRITICO',
+          'PENDENCIA',
           mapping.factoryCode || mapping.factoryRef || 'COD FÁBRICA',
           facCode || facNameRaw,
           reason,
-          'Cadastre a fábrica ou corrija o COD FÁBRICA para corresponder a uma unidade oficial existente no Firebase.'
+          'Cadastre a fábrica com este código no Firebase para vincular automaticamente.'
         );
       } else if (facNameRaw && areNamesNoticeablyDifferent(facNameRaw, matchedFac.name)) {
         const msg = `Conferência: fábrica na planilha ("${facNameRaw}") difere do cadastro oficial ("${matchedFac.name}") para código ${matchedFac.code}.`;
@@ -1454,13 +1466,13 @@ export function validateAndPreviewImportRows(params: {
         );
       }
 
-      // 3. Official Vehicle Matching: blank CARRETA is allowed (pending association), non-empty MUST exist in Firebase
+      // 3. Official Vehicle Matching (blank OR unregistered plate is imported with pending link, NEVER rejected)
       const rawVehicleInput = mappedValues.vehicleRef;
       const plateClean = rawVehicleInput.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
       const matchedVeh = rawVehicleInput ? findVehicleMatch(rawVehicleInput, vehicles) : undefined;
-      const vehiclePendingAssociation = !plateClean;
+      const vehiclePendingAssociation = !matchedVeh;
 
-      if (vehiclePendingAssociation) {
+      if (!plateClean) {
         rowPendingFields.push('vehiclePlate');
         rowWarnings.push('Carreta/placa em branco na planilha — viagem marcada com veículo pendente de associação');
         addIssue(
@@ -1471,29 +1483,47 @@ export function validateAndPreviewImportRows(params: {
           'Associar uma placa já cadastrada em Histórico de Viagens -> Editar.'
         );
       } else if (!matchedVeh) {
-        const reason = `Veículo/Carreta "${rawVehicleInput}" não encontrado no cadastro oficial do Firebase.`;
-        rejectionReasons.push(reason);
+        rowPendingFields.push('vehiclePlate');
+        const reason = `Veículo/Carreta "${rawVehicleInput}" não cadastrado na frota oficial — importado com vínculo pendente para associação automática.`;
+        rowWarnings.push(reason);
         addIssue(
-          'ERRO_CRITICO',
+          'PENDENCIA',
           mapping.vehicleRef || 'CARRETA',
           rawVehicleInput,
           reason,
-          'Cadastre o veículo ou corrija a placa na planilha para uma placa oficial existente no Firebase.'
+          'Cadastre esta placa em Veículos no Firebase para vincular automaticamente.'
         );
       }
 
-      if (rejectionReasons.length > 0 || !matchedDrv || !matchedFac) {
-        const fullReason = rejectionReasons.join(' ');
-        return pushRow('ERROR', fullReason, {
-          matchedDriver: matchedDrv
-            ? { id: matchedDrv.id, code: matchedDrv.code, name: matchedDrv.name }
-            : undefined,
-          matchedFactory: matchedFac
-            ? { id: matchedFac.id, code: matchedFac.code, name: matchedFac.name, uf: matchedFac.uf }
-            : undefined,
-          matchedVehicle: matchedVeh ? { id: matchedVeh.id, plate: matchedVeh.plate } : undefined,
-          rejectionReason: fullReason,
-        });
+      // Only unidentifiable/structurally invalid rows are marked ERROR
+      const hasStructuralIdentity = Boolean(
+        matchedDrv ||
+        drvCode ||
+        drvNameRaw ||
+        matchedFac ||
+        facCode ||
+        facNameRaw ||
+        rawVehicleInput ||
+        effectiveDepartureIso ||
+        arrivalRes.iso ||
+        loadingRes.iso ||
+        factoryDepRes.iso ||
+        returnRes.iso ||
+        mappedValues.orderNumber ||
+        mappedValues.nfSaida ||
+        mappedValues.nfChegada
+      );
+      if (!hasStructuralIdentity) {
+        const fullReason =
+          'Linha estruturalmente inválida: não foi possível identificar motorista, fábrica, placa, data ou pedido/NF.';
+        addIssue(
+          'ERRO_CRITICO',
+          'LINHA',
+          '',
+          fullReason,
+          'Verifique se a linha possui os campos mínimos da viagem na planilha.'
+        );
+        return pushRow('ERROR', fullReason, { rejectionReason: fullReason });
       }
 
       // Date/time validations (non-blocking: import with alerts)
@@ -1651,13 +1681,17 @@ export function validateAndPreviewImportRows(params: {
 
       // Realtime conflict check if explicit order/NF matches an existing TEMPO_REAL trip
       const explicitOrder = mappedValues.orderNumber || mappedValues.nfSaida;
-      const matchedDriverInfo = { id: matchedDrv.id, code: matchedDrv.code, name: matchedDrv.name };
-      const matchedFactoryInfo = {
-        id: matchedFac.id,
-        code: matchedFac.code,
-        name: matchedFac.name,
-        uf: matchedFac.uf,
-      };
+      const matchedDriverInfo = matchedDrv
+        ? { id: matchedDrv.id, code: matchedDrv.code, name: matchedDrv.name }
+        : undefined;
+      const matchedFactoryInfo = matchedFac
+        ? {
+            id: matchedFac.id,
+            code: matchedFac.code,
+            name: matchedFac.name,
+            uf: matchedFac.uf,
+          }
+        : undefined;
       const matchedVehicleInfo = matchedVeh ? { id: matchedVeh.id, plate: matchedVeh.plate } : undefined;
 
       if (explicitOrder) {
@@ -1681,6 +1715,8 @@ export function validateAndPreviewImportRows(params: {
                 matchedDriver: matchedDriverInfo,
                 matchedFactory: matchedFactoryInfo,
                 matchedVehicle: matchedVehicleInfo,
+                driverPendingAssociation,
+                factoryPendingAssociation,
                 vehiclePendingAssociation,
               }
             );
@@ -1689,11 +1725,11 @@ export function validateAndPreviewImportRows(params: {
       }
 
       const fp = buildImportTripFingerprint({
-        driverCode: matchedDrv.code,
-        driverName: matchedDrv.name,
-        factoryCode: matchedFac.code,
-        factoryName: matchedFac.name,
-        vehiclePlate: matchedVeh?.plate || 'PENDENTE',
+        driverCode: matchedDrv?.code || drvCode || drvNameRaw || 'PENDENTE',
+        driverName: matchedDrv?.name || drvNameRaw || 'Motorista Não Cadastrado',
+        factoryCode: matchedFac?.code || facCode || facNameRaw || 'PENDENTE',
+        factoryName: matchedFac?.name || facNameRaw || 'Fábrica Não Cadastrada',
+        vehiclePlate: matchedVeh?.plate || plateClean || 'PENDENTE',
         puxadaDate: puxadaRes.dateKey || effectiveBaseDateKey || '',
         departureDate: effectiveDepartureIso || '',
         startKm: startKm ?? undefined,
@@ -1710,15 +1746,23 @@ export function validateAndPreviewImportRows(params: {
         return pushRow('SKIP_DUPLICATE', 'Viagem idêntica já importada anteriormente na base.');
       }
 
-      const plateDisplay = matchedVeh?.plate || 'Pendente de veículo';
+      const drvDisplay = matchedDrv
+        ? `${matchedDrv.code} — ${matchedDrv.name}`
+        : `${drvCode || drvNameRaw || 'Pendente'} (vínculo pendente)`;
+      const facDisplay = matchedFac
+        ? `${matchedFac.code} — ${matchedFac.name}`
+        : `${facCode || facNameRaw || 'Pendente'} (vínculo pendente)`;
+      const plateDisplay = matchedVeh?.plate || (plateClean ? `${plateClean} (vínculo pendente)` : 'Pendente de veículo');
       const alertNote = rowWarnings.length > 0 ? ` · Alertas: ${rowWarnings.join('; ')}` : '';
       return pushRow(
         'READY_INSERT',
-        `${matchedDrv.code} — ${matchedDrv.name} → ${matchedFac.code} — ${matchedFac.name} (${plateDisplay})${alertNote}`,
+        `${drvDisplay} → ${facDisplay} (${plateDisplay})${alertNote}`,
         {
           matchedDriver: matchedDriverInfo,
           matchedFactory: matchedFactoryInfo,
           matchedVehicle: matchedVehicleInfo,
+          driverPendingAssociation,
+          factoryPendingAssociation,
           vehiclePendingAssociation,
         }
       );
@@ -1868,6 +1912,8 @@ export function validateAndPreviewImportRows(params: {
     readyInsertCount,
     readyUpdateCount,
     pendingAlertCount,
+    pendingDriverCount,
+    pendingFactoryCount,
     pendingVehicleCount,
     warningCount,
     duplicateCount,

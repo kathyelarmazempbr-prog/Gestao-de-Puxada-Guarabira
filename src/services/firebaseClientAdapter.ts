@@ -27,6 +27,7 @@ import type {
   GoalScope,
   GpsCoordinates,
   ImportBatchLog,
+  ImportBatchStatus,
   ImportDataType,
   MealRecord,
   MealType,
@@ -46,19 +47,25 @@ import type {
   VehicleLastKmSummary,
 } from '../types.ts';
 import type { ParsedInputsMetadata } from '../utils/importParser.ts';
-import { parseImportDateTime } from '../utils/importParser.ts';
 import type { ImportPreviewReport } from '../utils/logisticsModules.ts';
 import {
   computeKmDriven,
   detectMileageConflictsAndDuplicates,
-  findDriverMatch,
-  findFactoryMatch,
-  findVehicleMatch,
-  normalizeImportDate,
-  normalizeMealType,
-  parseBrNumber,
   validateAndPreviewImportRows,
 } from '../utils/logisticsModules.ts';
+import {
+  executeAutoLinkForDriver,
+  executeAutoLinkForFactory,
+  executeAutoLinkForVehicle,
+  executeCommitImportLifecycle,
+} from '../utils/importPersistence.ts';
+import type {
+  AutoLinkPersistenceAdapter,
+  PendingTripRecord,
+  PersistTripsResult,
+  TripPersistenceFailure,
+  TripPersistenceOp,
+} from '../utils/importPersistence.ts';
 import {
   isTripActive,
   STEP_METADATA,
@@ -86,6 +93,15 @@ let cachedStandaloneData: OperationalDataResponse | null = null;
 
 function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+function formatFirestoreError(err: unknown): { code: string; message: string } {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : 'firestore-error';
+  const message = err instanceof Error ? err.message : String(err || 'Erro desconhecido no Firestore.');
+  return { code, message };
 }
 
 function makeId(prefix: string): string {
@@ -517,25 +533,32 @@ function mapTrip(raw: Record<string, unknown>): Trip {
       : undefined,
     createdBy: String(raw.ownerUid || raw.createdBy || ''),
     createdByName: String(raw.createdByName || 'Plataforma'),
+    driverVinculado: typeof raw.driverVinculado === 'boolean' ? raw.driverVinculado : Boolean(raw.driverId),
+    vehicleVinculado: typeof raw.vehicleVinculado === 'boolean' ? raw.vehicleVinculado : Boolean(raw.vehicleId),
+    factoryVinculado: typeof raw.factoryVinculado === 'boolean' ? raw.factoryVinculado : Boolean(raw.factoryId),
     createdAt: toIso(raw.createdAt),
     updatedAt: toIso(raw.updatedAt),
   };
 }
 
 function buildAllowedTripDoc(trip: Trip, ownerUid: string, isCreate: boolean): Record<string, unknown> {
+  const safeFactoryUf = (trip.factoryUf || 'ND').trim().toUpperCase().padEnd(2, 'D').slice(0, 2);
   const payload: Record<string, unknown> = {
     id: sanitizeId(trip.id),
-    tripNumber: trip.tripNumber.slice(0, 80),
+    tripNumber: (trip.tripNumber || trip.id).slice(0, 80),
     ownerUid: sanitizeId(ownerUid),
-    driverId: sanitizeId(trip.driverId),
-    driverCode: trip.driverCode.slice(0, 40),
-    driverName: trip.driverName.slice(0, 120),
-    factoryId: sanitizeId(trip.factoryId),
-    factoryCode: trip.factoryCode.slice(0, 40),
-    factoryName: trip.factoryName.slice(0, 120),
-    factoryUf: trip.factoryUf.slice(0, 2),
+    driverId: trip.driverId ? sanitizeId(trip.driverId) : '',
+    driverCode: (trip.driverCode || 'PENDENTE').slice(0, 40),
+    driverName: (trip.driverName || 'Motorista Não Cadastrado').slice(0, 120),
+    driverVinculado: typeof trip.driverVinculado === 'boolean' ? trip.driverVinculado : Boolean(trip.driverId),
+    factoryId: trip.factoryId ? sanitizeId(trip.factoryId) : '',
+    factoryCode: (trip.factoryCode || 'PENDENTE').slice(0, 40),
+    factoryName: (trip.factoryName || 'Fábrica Não Cadastrada').slice(0, 120),
+    factoryUf: safeFactoryUf,
+    factoryVinculado: typeof trip.factoryVinculado === 'boolean' ? trip.factoryVinculado : Boolean(trip.factoryId),
     vehicleId: trip.vehicleId ? sanitizeId(trip.vehicleId) : '',
     vehiclePlate: (trip.vehiclePlate || '').slice(0, 16),
+    vehicleVinculado: typeof trip.vehicleVinculado === 'boolean' ? trip.vehicleVinculado : Boolean(trip.vehicleId),
     status: trip.status,
     departureDate: (trip.departureDate || '').slice(0, 40),
     updatedAt: serverTimestamp(),
@@ -570,36 +593,137 @@ function buildAllowedTripDoc(trip: Trip, ownerUid: string, isCreate: boolean): R
   if (trip.factoryDepartureDate) payload.factoryDepartureDate = trip.factoryDepartureDate.slice(0, 40);
   if (trip.returnDate) payload.returnDate = trip.returnDate.slice(0, 40);
   if (trip.endDate) payload.endDate = trip.endDate.slice(0, 40);
-  if (typeof trip.startKm === 'number' && trip.startKm >= 0) payload.startKm = trip.startKm;
+  if (typeof trip.startKm === 'number' && Number.isFinite(trip.startKm) && trip.startKm >= 0) {
+    payload.startKm = trip.startKm;
+  }
   if (trip.startKmRecordedAt) payload.startKmRecordedAt = trip.startKmRecordedAt.slice(0, 40);
   if (trip.startKmRecordedBy) payload.startKmRecordedBy = sanitizeId(trip.startKmRecordedBy);
   if (trip.startKmRecordedByName) payload.startKmRecordedByName = trip.startKmRecordedByName.slice(0, 120);
-  if (typeof trip.endKm === 'number' && trip.endKm >= 0) payload.endKm = trip.endKm;
+  if (typeof trip.endKm === 'number' && Number.isFinite(trip.endKm) && trip.endKm >= 0) {
+    payload.endKm = trip.endKm;
+  }
   if (trip.endKmRecordedAt) payload.endKmRecordedAt = trip.endKmRecordedAt.slice(0, 40);
   if (trip.endKmRecordedBy) payload.endKmRecordedBy = sanitizeId(trip.endKmRecordedBy);
   if (trip.endKmRecordedByName) payload.endKmRecordedByName = trip.endKmRecordedByName.slice(0, 120);
-  if (typeof trip.kmDriven === 'number' && trip.kmDriven >= 0) payload.kmDriven = trip.kmDriven;
+  if (typeof trip.kmDriven === 'number' && Number.isFinite(trip.kmDriven) && trip.kmDriven >= 0) {
+    payload.kmDriven = trip.kmDriven;
+  }
   if (trip.notes) payload.notes = trip.notes.slice(0, 1000);
   if (trip.dataOrigin) payload.dataOrigin = trip.dataOrigin;
   if (trip.importBatchId) payload.importBatchId = trip.importBatchId.slice(0, 128);
   if (trip.sourceFileName) payload.sourceFileName = trip.sourceFileName.slice(0, 255);
   if (trip.sourceSheetName) payload.sourceSheetName = trip.sourceSheetName.slice(0, 80);
-  if (typeof trip.originalRowIndex === 'number' && trip.originalRowIndex >= 1) {
-    payload.originalRowIndex = Math.round(trip.originalRowIndex);
+  if (typeof trip.originalRowIndex === 'number' && Number.isFinite(trip.originalRowIndex)) {
+    payload.originalRowIndex = Math.max(1, Math.round(trip.originalRowIndex));
   }
   if (trip.nfSaida) payload.nfSaida = trip.nfSaida.slice(0, 80);
   if (trip.nfChegada) payload.nfChegada = trip.nfChegada.slice(0, 80);
   if (typeof trip.isIncomplete === 'boolean') payload.isIncomplete = trip.isIncomplete;
-  if (Array.isArray(trip.importPendingFields)) {
+  if (Array.isArray(trip.importPendingFields) && trip.importPendingFields.length > 0) {
     payload.importPendingFields = trip.importPendingFields.slice(0, 20).map((s) => String(s).slice(0, 40));
   }
-  if (Array.isArray(trip.importWarnings)) {
+  if (Array.isArray(trip.importWarnings) && trip.importWarnings.length > 0) {
     payload.importWarnings = trip.importWarnings.slice(0, 20).map((s) => String(s).slice(0, 200));
   }
   if (Array.isArray(trip.correctionHistory) && trip.correctionHistory.length > 0) {
     payload.correctionHistory = trip.correctionHistory.slice(-100);
   }
+  if (typeof trip.driverVinculado === 'boolean') payload.driverVinculado = trip.driverVinculado;
+  if (typeof trip.vehicleVinculado === 'boolean') payload.vehicleVinculado = trip.vehicleVinculado;
+  if (typeof trip.factoryVinculado === 'boolean') payload.factoryVinculado = trip.factoryVinculado;
   return payload;
+}
+
+const firestoreAutoLinkAdapter: AutoLinkPersistenceAdapter = {
+  async queryPendingTrips(flagField) {
+    const q = query(collection(db, 'trips'), where(flagField, '==', false));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const raw = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        driverId: typeof raw.driverId === 'string' ? raw.driverId : undefined,
+        driverCode: typeof raw.driverCode === 'string' ? raw.driverCode : undefined,
+        driverName: typeof raw.driverName === 'string' ? raw.driverName : undefined,
+        driverVinculado: typeof raw.driverVinculado === 'boolean' ? raw.driverVinculado : undefined,
+        factoryId: typeof raw.factoryId === 'string' ? raw.factoryId : undefined,
+        factoryCode: typeof raw.factoryCode === 'string' ? raw.factoryCode : undefined,
+        factoryName: typeof raw.factoryName === 'string' ? raw.factoryName : undefined,
+        factoryUf: typeof raw.factoryUf === 'string' ? raw.factoryUf : undefined,
+        factoryVinculado: typeof raw.factoryVinculado === 'boolean' ? raw.factoryVinculado : undefined,
+        vehicleId: typeof raw.vehicleId === 'string' ? raw.vehicleId : undefined,
+        vehiclePlate: typeof raw.vehiclePlate === 'string' ? raw.vehiclePlate : undefined,
+        vehicleVinculado: typeof raw.vehicleVinculado === 'boolean' ? raw.vehicleVinculado : undefined,
+        importPendingFields: Array.isArray(raw.importPendingFields)
+          ? raw.importPendingFields.map(String)
+          : undefined,
+        importWarnings: Array.isArray(raw.importWarnings) ? raw.importWarnings.map(String) : undefined,
+        isIncomplete: typeof raw.isIncomplete === 'boolean' ? raw.isIncomplete : undefined,
+      } satisfies PendingTripRecord;
+    });
+  },
+  async updatePendingTrips(updates) {
+    const CHUNK = 400;
+    for (let i = 0; i < updates.length; i += CHUNK) {
+      const slice = updates.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const item of slice) {
+        batch.update(doc(db, 'trips', sanitizeId(item.id)), {
+          ...item.patch,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    cachedStandaloneData = null;
+  },
+};
+
+async function autoLinkPendingTripsForDriver(
+  driverId: string,
+  driverCode: string,
+  driverName: string,
+  driverUid?: string
+) {
+  try {
+    await executeAutoLinkForDriver(firestoreAutoLinkAdapter, {
+      id: driverId,
+      code: driverCode,
+      name: driverName,
+      uid: driverUid,
+    });
+  } catch (err) {
+    console.warn('Auto-link pending trips for driver error:', err);
+  }
+}
+
+async function autoLinkPendingTripsForVehicle(vehicleId: string, vehiclePlate: string) {
+  try {
+    await executeAutoLinkForVehicle(firestoreAutoLinkAdapter, {
+      id: vehicleId,
+      plate: vehiclePlate,
+    });
+  } catch (err) {
+    console.warn('Auto-link pending trips for vehicle error:', err);
+  }
+}
+
+async function autoLinkPendingTripsForFactory(
+  factoryId: string,
+  factoryCode: string,
+  factoryName: string,
+  factoryUf: string
+) {
+  try {
+    await executeAutoLinkForFactory(firestoreAutoLinkAdapter, {
+      id: factoryId,
+      code: factoryCode,
+      name: factoryName,
+      uf: factoryUf,
+    });
+  } catch (err) {
+    console.warn('Auto-link pending trips for factory error:', err);
+  }
 }
 
 async function getSnapshot(): Promise<OperationalDataResponse> {
@@ -972,6 +1096,7 @@ export const firebaseAdapter = {
       .map((raw) => ({
         id: String(raw.id),
         importType: (raw.importType as ImportDataType) || 'TRIPS',
+        status: typeof raw.status === 'string' ? (raw.status as ImportBatchStatus) : undefined,
         fileName: String(raw.fileName || ''),
         totalRows: Number(raw.totalRows || 0),
         insertedCount: Number(raw.insertedCount || 0),
@@ -980,6 +1105,8 @@ export const firebaseAdapter = {
         errorCount: Number(raw.errorCount || 0),
         pendingCount: typeof raw.pendingCount === 'number' ? raw.pendingCount : undefined,
         warningCount: typeof raw.warningCount === 'number' ? raw.warningCount : undefined,
+        persistedTripsCount:
+          typeof raw.persistedTripsCount === 'number' ? raw.persistedTripsCount : undefined,
         periodLabels: Array.isArray(raw.periodLabels) ? raw.periodLabels.map(String) : undefined,
         sheetsProcessed: Array.isArray(raw.sheetsProcessed)
           ? raw.sheetsProcessed.map(String)
@@ -989,6 +1116,7 @@ export const firebaseAdapter = {
         importedBy: String(raw.importedBy || ''),
         importedByName: String(raw.importedByName || ''),
         createdAt: toIso(raw.createdAt),
+        updatedAt: raw.updatedAt ? toIso(raw.updatedAt) : undefined,
       }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
@@ -1124,6 +1252,7 @@ export const firebaseAdapter = {
     if (factory.notes) fsDoc.notes = factory.notes;
     await setDoc(doc(db, 'factories', id), fsDoc);
     cachedStandaloneData = null;
+    await autoLinkPendingTripsForFactory(id, factory.code, factory.name, factory.uf);
     await appendStandaloneAuditLog({
       action: 'CREATE_FACTORY',
       entityType: 'FACTORY',
@@ -1160,6 +1289,7 @@ export const firebaseAdapter = {
     if (updated.notes !== undefined) patch.notes = updated.notes;
     await updateDoc(doc(db, 'factories', docId), patch);
     cachedStandaloneData = null;
+    await autoLinkPendingTripsForFactory(docId, updated.code, updated.name, updated.uf);
     return updated;
   },
 
@@ -1199,6 +1329,7 @@ export const firebaseAdapter = {
     if (driver.avatarUrl) fsDoc.avatarUrl = driver.avatarUrl;
     await setDoc(doc(db, 'drivers', id), fsDoc);
     cachedStandaloneData = null;
+    await autoLinkPendingTripsForDriver(id, driver.code, driver.name, driver.uid);
     await appendStandaloneAuditLog({
       action: 'CREATE_DRIVER',
       entityType: 'DRIVER',
@@ -1245,6 +1376,7 @@ export const firebaseAdapter = {
     }
     await updateDoc(doc(db, 'drivers', docId), patch);
     cachedStandaloneData = null;
+    await autoLinkPendingTripsForDriver(docId, updated.code, updated.name, updated.uid);
     return updated;
   },
 
@@ -1278,6 +1410,7 @@ export const firebaseAdapter = {
     if (vehicle.notes) fsDoc.notes = vehicle.notes;
     await setDoc(doc(db, 'vehicles', id), fsDoc);
     cachedStandaloneData = null;
+    await autoLinkPendingTripsForVehicle(id, vehicle.plate);
     return vehicle;
   },
 
@@ -1307,6 +1440,7 @@ export const firebaseAdapter = {
     if (updated.notes !== undefined) patch.notes = updated.notes;
     await updateDoc(doc(db, 'vehicles', docId), patch);
     cachedStandaloneData = null;
+    await autoLinkPendingTripsForVehicle(docId, updated.plate);
     return updated;
   },
 
@@ -2226,6 +2360,7 @@ export const firebaseAdapter = {
     startKm: number;
     endKm: number;
     originSource?: DataOriginSource;
+    importBatchId?: string;
     notes?: string;
   }): Promise<MileageRecord> {
     const { user, uid } = requireStandaloneUser();
@@ -2272,6 +2407,7 @@ export const firebaseAdapter = {
       validationStatus: conflict.validationStatus,
       divergenceReason: conflict.reason,
       matchedRecordId: conflict.matchedRecordId,
+      importBatchId: payload.importBatchId,
       notes: payload.notes,
       createdBy: uid,
       createdByName: user.name,
@@ -2307,6 +2443,7 @@ export const firebaseAdapter = {
     }
     if (conflict.reason) fsDoc.divergenceReason = conflict.reason.slice(0, 500);
     if (conflict.matchedRecordId) fsDoc.matchedRecordId = conflict.matchedRecordId.slice(0, 128);
+    if (payload.importBatchId) fsDoc.importBatchId = payload.importBatchId.slice(0, 128);
     if (payload.notes) fsDoc.notes = payload.notes.slice(0, 500);
 
     await setDoc(doc(db, 'mileageLogs', id), fsDoc);
@@ -2369,6 +2506,8 @@ export const firebaseAdapter = {
     notes?: string;
     receiptUrl?: string;
     receiptStoragePath?: string;
+    originSource?: DataOriginSource;
+    importBatchId?: string;
   }): Promise<MealRecord> {
     const { user, uid } = requireStandaloneUser();
     const data = await getSnapshot();
@@ -2376,7 +2515,8 @@ export const firebaseAdapter = {
     const driver = data.drivers.find((d) => d.id === targetDriverId);
     if (!driver) throw new Error('Motorista não encontrado.');
     const trip = payload.tripId ? data.trips.find((t) => t.id === payload.tripId) : undefined;
-    const originSource: DataOriginSource = user.role === 'MOTORISTA' ? 'TEMPO_REAL' : 'MANUAL';
+    const originSource: DataOriginSource =
+      payload.originSource || (user.role === 'MOTORISTA' ? 'TEMPO_REAL' : 'MANUAL');
     const id = makeId('meal');
     const now = new Date().toISOString();
 
@@ -2396,6 +2536,7 @@ export const firebaseAdapter = {
       receiptUrl: payload.receiptUrl,
       receiptStoragePath: payload.receiptStoragePath,
       originSource,
+      importBatchId: payload.importBatchId,
       createdBy: uid,
       createdByName: user.name,
       createdAt: now,
@@ -2426,6 +2567,7 @@ export const firebaseAdapter = {
     if (payload.notes) fsDoc.notes = payload.notes.slice(0, 500);
     if (payload.receiptUrl) fsDoc.receiptUrl = payload.receiptUrl.slice(0, 1000);
     if (payload.receiptStoragePath) fsDoc.receiptStoragePath = payload.receiptStoragePath.slice(0, 500);
+    if (payload.importBatchId) fsDoc.importBatchId = payload.importBatchId.slice(0, 128);
 
     await setDoc(doc(db, 'mealExpenses', id), fsDoc);
     cachedStandaloneData = null;
@@ -2594,410 +2736,266 @@ export const firebaseAdapter = {
     allowOverwriteRealtime?: boolean;
     auxInputs?: ParsedInputsMetadata;
     sheetsProcessed?: string[];
+    resumeBatchId?: string;
   }): Promise<ImportBatchLog> {
     const { user, uid } = requireAdmin();
     const data = await getSnapshot();
-    const preview = validateAndPreviewImportRows({
-      importType: payload.importType,
-      rawRows: payload.rows,
-      mapping: payload.mapping,
-      drivers: data.drivers,
-      factories: data.factories,
-      vehicles: data.vehicles,
-      users: data.users,
-      trips: data.trips,
-      mileageLogs: data.mileageLogs,
-      mealExpenses: data.mealExpenses,
-      allowOverwriteRealtime: payload.allowOverwriteRealtime,
-      auxInputs: payload.auxInputs,
-    });
 
-    const batchId = makeId('imp');
-    const nowIso = new Date().toISOString();
-    let insertedCount = 0;
-    let skippedDuplicateCount = 0;
-    let updatedCount = 0;
-    let errorCount = 0;
-    let pendingCount = 0;
-    let pendingVehicleCount = 0;
-    let warningCount = 0;
-    const warnings: string[] = [];
-    const linkedDriverIds = new Set<string>();
-    const linkedFactoryIds = new Set<string>();
-    const linkedVehicleIds = new Set<string>();
-
-    // Read-only official registry references: import NEVER inserts or alters drivers, factories, or vehicles.
-    const officialDrivers = data.drivers;
-    const officialFactories = data.factories;
-    const officialVehicles = data.vehicles;
-    const officialUsers = data.users;
-    const hasDriverCodeCol = Boolean(payload.mapping.driverCode);
-    const hasFactoryCodeCol = Boolean(payload.mapping.factoryCode);
-
-    type BatchWriteOp = {
-      colName: 'trips' | 'importBatches' | 'auditLogs';
-      docId: string;
-      docData: Record<string, unknown>;
-      merge?: boolean;
-    };
-    const writeOps: BatchWriteOp[] = [];
-
-    for (const row of preview.rows) {
-      if (row.status === 'ERROR') {
-        errorCount += 1;
-        warnings.push(`Linha ${row.originalRowIndex}: ${row.message}`);
-        continue;
-      }
-      if (row.status === 'SKIP_DUPLICATE' || row.status === 'PROTECTED_REALTIME') {
-        skippedDuplicateCount += 1;
-        if (row.status === 'PROTECTED_REALTIME') {
-          warnings.push(`Linha ${row.originalRowIndex}: ${row.message}`);
-        }
-        continue;
-      }
-
-      const mv = row.mappedValues;
-      const rawRow = payload.rows[row.rowIndex - 1] ?? {};
-      const getRawCol = (fieldKey: string): unknown => {
-        const col = payload.mapping[fieldKey];
-        return col ? rawRow[col] : mv[fieldKey];
-      };
-
-      try {
-        if (payload.importType === 'TRIPS') {
-          const drv = hasDriverCodeCol
-            ? mv.driverCode
-              ? findDriverMatch(mv.driverRef, officialDrivers, mv.driverCode, payload.auxInputs, officialUsers, false)
-              : undefined
-            : findDriverMatch(mv.driverRef, officialDrivers, undefined, payload.auxInputs, officialUsers, true);
-
-          const fac = hasFactoryCodeCol
-            ? mv.factoryCode
-              ? findFactoryMatch(mv.factoryRef, officialFactories, mv.factoryCode, payload.auxInputs, false)
-              : undefined
-            : findFactoryMatch(mv.factoryRef, officialFactories, undefined, payload.auxInputs, true);
-
-          const rawVehicleInput = mv.vehicleRef;
-          const plateClean = rawVehicleInput.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 16);
-          const veh = rawVehicleInput ? findVehicleMatch(rawVehicleInput, officialVehicles) : undefined;
-
-          if (!drv || !fac || (plateClean && !veh)) {
-            errorCount += 1;
-            const missingParts: string[] = [];
-            if (!drv) missingParts.push(`Motorista (${mv.driverCode || mv.driverRef || 'vazio'})`);
-            if (!fac) missingParts.push(`Fábrica (${mv.factoryCode || mv.factoryRef || 'vazio'})`);
-            if (plateClean && !veh) missingParts.push(`Veículo (${rawVehicleInput})`);
-            warnings.push(
-              `Linha ${row.originalRowIndex}: Cadastro oficial não encontrado no Firebase: ${missingParts.join(', ')}.`
-            );
-            continue;
+    const result = await executeCommitImportLifecycle({
+      payload,
+      snapshot: {
+        drivers: data.drivers,
+        factories: data.factories,
+        vehicles: data.vehicles,
+        users: data.users,
+        trips: data.trips,
+        mileageLogs: data.mileageLogs,
+        mealExpenses: data.mealExpenses,
+      },
+      actor: { uid, name: user.name },
+      adapter: {
+        createBatchId: () => makeId('imp'),
+        createTripId: () => makeId('trip'),
+        async createProcessingBatch(batchDoc) {
+          const cleanBatchId = sanitizeId(batchDoc.id);
+          try {
+            await setDoc(doc(db, 'importBatches', cleanBatchId), {
+              ...batchDoc,
+              id: cleanBatchId,
+              importedBy: sanitizeId(batchDoc.importedBy),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            const { code, message } = formatFirestoreError(err);
+            throw new Error(`Falha ao gravar em "importBatches" (setDoc / ${code}): ${message}`);
           }
-
-          linkedDriverIds.add(drv.id);
-          linkedFactoryIds.add(fac.id);
-          if (veh) {
-            linkedVehicleIds.add(veh.id);
-          } else {
-            pendingVehicleCount += 1;
+        },
+        async resumeProcessingBatch(batchId, patch) {
+          const cleanBatchId = sanitizeId(batchId);
+          try {
+            await updateDoc(doc(db, 'importBatches', cleanBatchId), {
+              ...patch,
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            const { code, message } = formatFirestoreError(err);
+            throw new Error(`Falha ao retomar lote em "importBatches" (updateDoc / ${code}): ${message}`);
           }
+        },
+        async persistTrips(ops: TripPersistenceOp[]): Promise<PersistTripsResult> {
+          const CHUNK_SIZE = 200;
+          let persistedCount = 0;
+          const failedOps: TripPersistenceFailure[] = [];
 
-          const puxadaRes = parseImportDateTime(getRawCol('departureDate'));
-          const baseDateKey = puxadaRes.dateKey;
-          const saidaRevendaRes = parseImportDateTime(getRawCol('saidaRevenda'), baseDateKey);
-          const arrivalRes = parseImportDateTime(getRawCol('arrivalDate'), baseDateKey);
-          const loadingRes = parseImportDateTime(getRawCol('unloadingStartDate'), baseDateKey);
-          const factoryDepRes = parseImportDateTime(getRawCol('factoryDepartureDate'), baseDateKey);
-          const returnRes = parseImportDateTime(getRawCol('returnDate'), baseDateKey);
-
-          const departureIso =
-            saidaRevendaRes.iso ||
-            puxadaRes.iso ||
-            arrivalRes.iso ||
-            loadingRes.iso ||
-            factoryDepRes.iso ||
-            returnRes.iso ||
-            nowIso;
-
-          const startKmRaw = parseBrNumber(getRawCol('startKm'));
-          const endKmRaw = parseBrNumber(getRawCol('endKm'));
-          const startKm = startKmRaw !== null && startKmRaw >= 0 ? startKmRaw : undefined;
-          const endKm = endKmRaw !== null && endKmRaw >= 0 ? endKmRaw : undefined;
-          const kmDriven =
-            startKm !== undefined && endKm !== undefined && endKm >= startKm
-              ? Math.round(endKm - startKm)
-              : undefined;
-
-          const periodStamp = (baseDateKey || departureIso.slice(0, 10)).replace(/-/g, '').slice(0, 6);
-          const explicitOrder = mv.orderNumber || mv.nfSaida;
-          const tripId = makeId('trip');
-          const tripNumber = (
-            explicitOrder || `IMP-${periodStamp || 'HIST'}-${String(row.originalRowIndex).padStart(3, '0')}`
-          ).slice(0, 80);
-
-          if (row.pendingFields.length > 0) pendingCount += 1;
-          if (row.warnings.length > 0) {
-            warningCount += 1;
-            warnings.push(`Linha ${row.originalRowIndex}: ${row.warnings.join('; ')}`);
-          }
-
-          if (row.status === 'READY_UPDATE' && explicitOrder) {
-            const targetTrip = data.trips.find(
-              (t) =>
-                t.tripNumber.toUpperCase() === explicitOrder.toUpperCase() ||
-                (t.orderNumbers ?? []).some((o) => o.toUpperCase() === explicitOrder.toUpperCase())
-            );
-            if (targetTrip) {
-              const mergedTrip: Trip = {
-                ...targetTrip,
-                puxadaDate: targetTrip.puxadaDate || puxadaRes.dateKey || undefined,
-                arrivalDate: targetTrip.arrivalDate || arrivalRes.iso || undefined,
-                unloadingStartDate: targetTrip.unloadingStartDate || loadingRes.iso || undefined,
-                factoryDepartureDate: targetTrip.factoryDepartureDate || factoryDepRes.iso || undefined,
-                returnDate: targetTrip.returnDate || returnRes.iso || undefined,
-                endDate: targetTrip.endDate || returnRes.iso || factoryDepRes.iso || undefined,
-                startKm: targetTrip.startKm ?? startKm,
-                endKm: targetTrip.endKm ?? endKm,
-                kmDriven: targetTrip.kmDriven ?? kmDriven,
-                nfSaida: targetTrip.nfSaida || (mv.nfSaida || undefined),
-                nfChegada: targetTrip.nfChegada || (mv.nfChegada || undefined),
-                importBatchId: batchId,
-                sourceFileName: row.sourceFileName,
-                sourceSheetName: row.sourceSheetName,
-                originalRowIndex: row.originalRowIndex,
-                updatedAt: nowIso,
-              };
-              writeOps.push({
-                colName: 'trips',
-                docId: targetTrip.id,
-                docData: buildAllowedTripDoc(mergedTrip, targetTrip.createdBy || uid, false),
-                merge: true,
-              });
-              updatedCount += 1;
-              continue;
+          for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+            const chunk = ops.slice(i, i + CHUNK_SIZE);
+            try {
+              const batch = writeBatch(db);
+              for (const op of chunk) {
+                const ref = doc(db, 'trips', sanitizeId(op.docId));
+                const owner = op.trip.createdBy || uid;
+                const docData = buildAllowedTripDoc(op.trip, owner, op.isCreate);
+                if (op.isCreate) {
+                  batch.set(ref, docData);
+                } else {
+                  batch.set(ref, docData, { merge: true });
+                }
+              }
+              await batch.commit();
+              persistedCount += chunk.length;
+            } catch (chunkErr) {
+              const { code: chunkCode, message: chunkMsg } = formatFirestoreError(chunkErr);
+              console.warn(
+                `WriteBatch em "trips" falhou (${chunkCode}: ${chunkMsg}). Executando gravação individual sem excluir registros...`
+              );
+              // Fault-tolerant fallback: try each document individually and record exact failure reason per row
+              for (const op of chunk) {
+                const cleanDocId = sanitizeId(op.docId);
+                const ref = doc(db, 'trips', cleanDocId);
+                const owner = op.trip.createdBy || uid;
+                const docData = buildAllowedTripDoc(op.trip, owner, op.isCreate);
+                try {
+                  if (op.isCreate) {
+                    await setDoc(ref, docData);
+                  } else {
+                    await setDoc(ref, docData, { merge: true });
+                  }
+                  persistedCount += 1;
+                } catch (docErr) {
+                  const { code, message } = formatFirestoreError(docErr);
+                  failedOps.push({
+                    docId: cleanDocId,
+                    tripNumber: op.trip.tripNumber,
+                    rowNumber: op.trip.originalRowIndex ?? 0,
+                    collection: 'trips',
+                    operation: 'setDoc',
+                    errorCode: code,
+                    errorMessage: message,
+                  });
+                }
+              }
             }
           }
 
-          const trip: Trip = {
-            id: tripId,
-            tripNumber,
-            orderNumbers: explicitOrder ? [explicitOrder] : undefined,
-            puxadaDate: puxadaRes.dateKey || undefined,
-            driverId: drv.id,
-            driverCode: drv.code,
-            driverName: drv.name,
-            driverUid: drv.uid,
-            factoryId: fac.id,
-            factoryCode: fac.code,
-            factoryName: fac.name,
-            factoryUf: fac.uf,
-            vehicleId: veh?.id || '',
-            vehiclePlate: veh?.plate || '',
-            departureDate: departureIso,
-            arrivalDate: arrivalRes.iso || undefined,
-            unloadingStartDate: loadingRes.iso || undefined,
-            factoryDepartureDate: factoryDepRes.iso || undefined,
-            returnDate: returnRes.iso || undefined,
-            endDate: returnRes.iso || factoryDepRes.iso || undefined,
-            startKm,
-            endKm,
-            kmDriven,
-            nfSaida: mv.nfSaida || undefined,
-            nfChegada: mv.nfChegada || undefined,
-            notes: mv.notes || undefined,
-            status: 'CONCLUIDA',
-            dataOrigin: 'IMPORTACAO',
-            importBatchId: batchId,
-            sourceFileName: row.sourceFileName,
-            sourceSheetName: row.sourceSheetName,
-            originalRowIndex: row.originalRowIndex,
-            isIncomplete: row.isIncomplete,
-            importPendingFields: row.pendingFields,
-            importWarnings: row.warnings,
-            createdBy: uid,
-            createdByName: user.name,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          };
-
-          writeOps.push({
-            colName: 'trips',
-            docId: tripId,
-            docData: buildAllowedTripDoc(trip, uid, true),
-          });
-          insertedCount += 1;
-        } else if (payload.importType === 'MOVEMENTS') {
-          const orderNum = mv.orderNumber;
-          const existingTrip = data.trips.find(
-            (t) =>
-              t.tripNumber.toUpperCase() === orderNum.toUpperCase() ||
-              (t.orderNumbers ?? []).some((o) => o.toUpperCase() === orderNum.toUpperCase())
-          );
-          if (!existingTrip) {
-            errorCount += 1;
-            continue;
+          return { persistedCount, failedOps };
+        },
+        async countPersistedTripsForBatch(batchId: string) {
+          const cleanBatchId = sanitizeId(batchId);
+          try {
+            const verifyQ = query(collection(db, 'trips'), where('importBatchId', '==', cleanBatchId));
+            const verifySnap = await getDocs(verifyQ);
+            return verifySnap.size;
+          } catch (err) {
+            const { code, message } = formatFirestoreError(err);
+            throw new Error(`Falha ao verificar viagens em "trips" (getDocs / ${code}): ${message}`);
           }
-          const updatedTrip: Trip = {
-            ...existingTrip,
-            departureDate: normalizeImportDate(getRawCol('departureDate')) || existingTrip.departureDate,
-            arrivalDate: normalizeImportDate(getRawCol('arrivalDate')) || existingTrip.arrivalDate,
-            unloadingStartDate:
-              normalizeImportDate(getRawCol('unloadingStartDate')) || existingTrip.unloadingStartDate,
-            factoryDepartureDate:
-              normalizeImportDate(getRawCol('factoryDepartureDate')) || existingTrip.factoryDepartureDate,
-            returnDate: normalizeImportDate(getRawCol('returnDate')) || existingTrip.returnDate,
-            endDate: normalizeImportDate(getRawCol('returnDate')) || existingTrip.endDate,
-            status:
-              existingTrip.returnDate || normalizeImportDate(getRawCol('returnDate'))
-                ? 'CONCLUIDA'
-                : existingTrip.status,
-            importBatchId: batchId,
-            updatedAt: nowIso,
-          };
-          writeOps.push({
-            colName: 'trips',
-            docId: existingTrip.id,
-            docData: buildAllowedTripDoc(updatedTrip, existingTrip.createdBy || uid, false),
-            merge: true,
-          });
-          updatedCount += 1;
-        } else if (payload.importType === 'MILEAGE') {
-          const veh = findVehicleMatch(mv.vehicleRef, officialVehicles);
-          const dt = normalizeImportDate(getRawCol('date'))?.slice(0, 10);
-          const startKm = parseBrNumber(getRawCol('startKm'));
-          const endKm = parseBrNumber(getRawCol('endKm'));
-          if (!veh || !dt || startKm === null || endKm === null) {
-            errorCount += 1;
-            continue;
+        },
+        async finalizeBatch(batchId, patch) {
+          const cleanBatchId = sanitizeId(batchId);
+          try {
+            await updateDoc(doc(db, 'importBatches', cleanBatchId), {
+              ...patch,
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            const { code, message } = formatFirestoreError(err);
+            throw new Error(`Falha ao finalizar lote em "importBatches" (updateDoc / ${code}): ${message}`);
           }
-          linkedVehicleIds.add(veh.id);
+        },
+        async appendAuditLog(entry) {
+          await appendStandaloneAuditLog(entry);
+        },
+        async createMileageImport(mPayload) {
           await firebaseAdapter.createMileage({
-            vehicleId: veh.id,
-            date: dt,
-            startKm,
-            endKm,
-            originSource: 'IMPORTACAO',
+            vehicleId: mPayload.vehicleId,
+            date: mPayload.date,
+            startKm: mPayload.startKm,
+            endKm: mPayload.endKm,
+            originSource: mPayload.originSource,
+            importBatchId: mPayload.importBatchId,
           });
-          insertedCount += 1;
-        } else if (payload.importType === 'MEALS') {
-          const drv = findDriverMatch(mv.driverRef, officialDrivers, undefined, payload.auxInputs, officialUsers, true);
-          const dt = normalizeImportDate(getRawCol('date'))?.slice(0, 10);
-          const amount = parseBrNumber(getRawCol('amount'));
-          if (!drv || !dt || amount === null) {
-            errorCount += 1;
-            continue;
-          }
-          linkedDriverIds.add(drv.id);
+        },
+        async createMealImport(mePayload) {
           await firebaseAdapter.createMeal({
-            driverId: drv.id,
-            date: dt,
-            mealType: normalizeMealType(mv.mealType),
-            amount,
-            location: mv.location,
+            driverId: mePayload.driverId,
+            date: mePayload.date,
+            mealType: mePayload.mealType,
+            amount: mePayload.amount,
+            location: mePayload.location,
+            originSource: 'IMPORTACAO',
+            importBatchId: mePayload.importBatchId,
           });
-          insertedCount += 1;
-        } else {
-          // PRODUCTIVITY
-          const drv = findDriverMatch(mv.driverRef, officialDrivers, undefined, payload.auxInputs, officialUsers, true);
-          const periodKey = mv.periodKey.trim();
-          if (!drv || !periodKey) {
-            errorCount += 1;
-            continue;
-          }
-          linkedDriverIds.add(drv.id);
-          await firebaseAdapter.saveGoal({
-            scope: 'MOTORISTA',
-            targetEntityId: drv.id,
-            periodKey,
-            targetTrips: parseBrNumber(getRawCol('targetTrips')) ?? undefined,
-            targetKm: parseBrNumber(getRawCol('targetKm')) ?? undefined,
-            maxMealExpense: parseBrNumber(getRawCol('maxMealExpense')) ?? undefined,
-            notes: mv.notes || undefined,
-          });
-          insertedCount += 1;
-        }
-      } catch (err) {
-        errorCount += 1;
-        warnings.push(`Linha ${row.originalRowIndex}: ${err instanceof Error ? err.message : 'erro ao gravar'}`);
-      }
-    }
-
-    const linkageDetails =
-      payload.importType === 'TRIPS'
-        ? ` | Vínculos oficiais: ${linkedDriverIds.size} motorista(s), ${linkedFactoryIds.size} fábrica(s), ${linkedVehicleIds.size} veículo(s)${pendingVehicleCount > 0 ? ` (${pendingVehicleCount} com veículo pendente)` : ''}`
-        : '';
-    const summary = `Importação ${payload.importType}: ${insertedCount} inserido(s), ${updatedCount} atualizado(s), ${skippedDuplicateCount} ignorado(s), ${pendingCount} com pendência(s), ${errorCount} erro(s)${linkageDetails}.`;
-
-    const batchFsDoc: Record<string, unknown> = {
-      id: batchId,
-      importType: payload.importType,
-      fileName: (payload.fileName || 'planilha.xlsx').slice(0, 255),
-      totalRows: preview.totalRows,
-      insertedCount,
-      skippedDuplicateCount,
-      updatedCount,
-      errorCount,
-      pendingCount,
-      warningCount,
-      periodLabels: preview.detectedPeriods.slice(0, 36).map((s) => s.slice(0, 24)),
-      sheetsProcessed: (payload.sheetsProcessed ?? []).slice(0, 36).map((s) => s.slice(0, 80)),
-      summary: summary.slice(0, 600),
-      warnings: warnings.slice(0, 200).map((w) => w.slice(0, 300)),
-      importedBy: uid,
-      importedByName: user.name.slice(0, 120),
-      createdAt: serverTimestamp(),
-    };
-    writeOps.push({ colName: 'importBatches', docId: batchId, docData: batchFsDoc });
-
-    const auditId = makeId('log');
-    writeOps.push({
-      colName: 'auditLogs',
-      docId: auditId,
-      docData: {
-        id: auditId,
-        action: 'IMPORT_SPREADSHEET',
-        entityType: 'IMPORT',
-        entityId: batchId,
-        summary: summary.slice(0, 600),
-        performedBy: uid,
-        createdAt: serverTimestamp(),
+        },
+        async saveGoalImport(gPayload) {
+          await firebaseAdapter.saveGoal(gPayload);
+        },
       },
     });
 
-    // Commit in <= 400-doc Firestore writeBatch chunks for reliability and speed
-    const CHUNK_SIZE = 400;
-    for (let i = 0; i < writeOps.length; i += CHUNK_SIZE) {
-      const chunk = writeOps.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
-      for (const op of chunk) {
-        const ref = doc(db, op.colName, sanitizeId(op.docId));
-        if (op.merge) {
-          batch.set(ref, op.docData, { merge: true });
-        } else {
-          batch.set(ref, op.docData);
-        }
-      }
-      await batch.commit();
+    cachedStandaloneData = null;
+    return result;
+  },
+
+  async reconcileImportBatch(batchId: string): Promise<{
+    recovered: boolean;
+    persistedTripsCount: number;
+    batchStatus: ImportBatchStatus;
+    message: string;
+  }> {
+    requireAdmin();
+    const cleanBatchId = sanitizeId(batchId);
+    if (!cleanBatchId) {
+      throw new Error('Identificador de lote inválido para reconciliação.');
     }
 
+    const batchRef = doc(db, 'importBatches', cleanBatchId);
+    const batchSnap = await getDoc(batchRef);
+    if (!batchSnap.exists()) {
+      throw new Error(`Lote "${cleanBatchId}" não encontrado no Firestore.`);
+    }
+    const batchData = batchSnap.data() as Record<string, unknown>;
+    const importType = String(batchData.importType || 'TRIPS') as ImportDataType;
+
+    const tripsSnap = await getDocs(query(collection(db, 'trips'), where('importBatchId', '==', cleanBatchId)));
+    const persistedTripsCount = tripsSnap.size;
+
+    if (persistedTripsCount > 0) {
+      let pendingCount = 0;
+      for (const d of tripsSnap.docs) {
+        const t = d.data() as Record<string, unknown>;
+        if (
+          t.driverVinculado === false ||
+          t.factoryVinculado === false ||
+          t.vehicleVinculado === false ||
+          t.isIncomplete === true
+        ) {
+          pendingCount += 1;
+        }
+      }
+      const prevInserted = Number(batchData.insertedCount || 0);
+      const prevErrorCount = Number(batchData.errorCount || 0);
+      const isPartial =
+        (prevInserted > 0 && persistedTripsCount < prevInserted) ||
+        (prevErrorCount > 0 && persistedTripsCount < Number(batchData.totalRows || persistedTripsCount));
+      const nextStatus: ImportBatchStatus = isPartial
+        ? 'CONCLUIDO_PARCIALMENTE'
+        : pendingCount > 0
+        ? 'CONCLUIDO_COM_PENDENCIAS'
+        : 'CONCLUIDO';
+      const summary = `Lote reconciliado no Firestore: ${persistedTripsCount} viagem(ns) confirmada(s), ${pendingCount} com pendência(s).`;
+
+      await updateDoc(batchRef, {
+        status: nextStatus,
+        persistedTripsCount,
+        insertedCount: Math.max(prevInserted, persistedTripsCount),
+        pendingCount,
+        summary,
+        updatedAt: serverTimestamp(),
+      });
+
+      cachedStandaloneData = null;
+      return {
+        recovered: true,
+        persistedTripsCount,
+        batchStatus: nextStatus,
+        message: summary,
+      };
+    }
+
+    if (importType === 'MILEAGE' || importType === 'MEALS') {
+      const targetCol = importType === 'MILEAGE' ? 'mileageLogs' : 'mealExpenses';
+      const auxSnap = await getDocs(query(collection(db, targetCol), where('importBatchId', '==', cleanBatchId)));
+      if (auxSnap.size > 0) {
+        const summary = `Lote reconciliado no Firestore: ${auxSnap.size} registro(s) confirmado(s) em ${targetCol}.`;
+        await updateDoc(batchRef, {
+          status: 'CONCLUIDO',
+          persistedTripsCount: auxSnap.size,
+          insertedCount: Math.max(Number(batchData.insertedCount || 0), auxSnap.size),
+          summary,
+          updatedAt: serverTimestamp(),
+        });
+        cachedStandaloneData = null;
+        return {
+          recovered: true,
+          persistedTripsCount: auxSnap.size,
+          batchStatus: 'CONCLUIDO',
+          message: summary,
+        };
+      }
+    }
+
+    const currentStatus = (String(batchData.status || 'ERRO') as ImportBatchStatus) || 'ERRO';
+    await updateDoc(batchRef, {
+      persistedTripsCount: 0,
+      updatedAt: serverTimestamp(),
+    });
     cachedStandaloneData = null;
     return {
-      id: batchId,
-      importType: payload.importType,
-      fileName: payload.fileName,
-      totalRows: preview.totalRows,
-      insertedCount,
-      skippedDuplicateCount,
-      updatedCount,
-      errorCount,
-      pendingCount,
-      warningCount,
-      periodLabels: preview.detectedPeriods,
-      sheetsProcessed: payload.sheetsProcessed,
-      summary,
-      warnings,
-      importedBy: uid,
-      importedByName: user.name,
-      createdAt: nowIso,
+      recovered: false,
+      persistedTripsCount: 0,
+      batchStatus: currentStatus,
+      message: `Consulta ao Firestore confirmou 0 registros salvos para o lote ${cleanBatchId}. Selecione a planilha original para retomar e gravar neste mesmo lote.`,
     };
   },
 
@@ -3017,6 +3015,130 @@ export const firebaseAdapter = {
     });
     cachedStandaloneData = null;
     return merged;
+  },
+
+  async deleteImportBatch(batchId: string): Promise<{ success: boolean; deletedTrips: number; batchId: string }> {
+    requireAdmin();
+    const cleanBatchId = sanitizeId(batchId);
+    if (!cleanBatchId) {
+      throw new Error('Identificador de lote inválido para exclusão.');
+    }
+
+    const tripDocIds = new Set<string>();
+
+    // 1. Query Firestore for trips linked to this importBatchId with a timeout safety
+    try {
+      const tripsQ = query(collection(db, 'trips'), where('importBatchId', '==', cleanBatchId));
+      const tripsSnap = await Promise.race([
+        getDocs(tripsQ),
+        new Promise<null>((_, reject) =>
+          setTimeout(() => reject(new Error('Tempo limite ao consultar viagens vinculadas no banco.')), 8000)
+        ),
+      ]);
+      if (tripsSnap && !tripsSnap.empty) {
+        for (const d of tripsSnap.docs) {
+          tripDocIds.add(d.id);
+        }
+      }
+    } catch (queryErr) {
+      console.warn('Consulta de viagens vinculadas por query importBatchId fallback:', queryErr);
+    }
+
+    // 2. Also check cached in-memory standalone trips as fallback / safety net
+    if (cachedStandaloneData?.trips) {
+      for (const t of cachedStandaloneData.trips) {
+        if (t.importBatchId === cleanBatchId) {
+          tripDocIds.add(t.id);
+        }
+      }
+    }
+
+    // 3. Check for any mileageLogs or mealExpenses linked to this importBatchId
+    const mileageDocIds = new Set<string>();
+    try {
+      const mq = query(collection(db, 'mileageLogs'), where('importBatchId', '==', cleanBatchId));
+      const mSnap = await getDocs(mq).catch(() => null);
+      if (mSnap && !mSnap.empty) {
+        for (const d of mSnap.docs) mileageDocIds.add(d.id);
+      }
+    } catch {
+      // ignore
+    }
+
+    const mealDocIds = new Set<string>();
+    try {
+      const meQ = query(collection(db, 'mealExpenses'), where('importBatchId', '==', cleanBatchId));
+      const meSnap = await getDocs(meQ).catch(() => null);
+      if (meSnap && !meSnap.empty) {
+        for (const d of meSnap.docs) mealDocIds.add(d.id);
+      }
+    } catch {
+      // ignore
+    }
+
+    // 4. Assemble all document references to remove
+    const refs: Array<ReturnType<typeof doc>> = [];
+    for (const tId of tripDocIds) {
+      refs.push(doc(db, 'trips', tId));
+    }
+    for (const mId of mileageDocIds) {
+      refs.push(doc(db, 'mileageLogs', mId));
+    }
+    for (const meId of mealDocIds) {
+      refs.push(doc(db, 'mealExpenses', meId));
+    }
+    // Always include the importBatch document itself
+    refs.push(doc(db, 'importBatches', cleanBatchId));
+
+    // 5. Execute deletions in Firestore writeBatch chunks (max 400 per commit)
+    const CHUNK_SIZE = 400;
+    try {
+      for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
+        const chunk = refs.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const ref of chunk) {
+          batch.delete(ref);
+        }
+        await batch.commit();
+      }
+    } catch (writeErr) {
+      console.error('Falha ao remover documentos do lote no Firestore:', writeErr);
+      throw new Error(
+        `Erro ao excluir registros do lote no banco de dados: ${
+          writeErr instanceof Error ? writeErr.message : 'Falha desconhecida'
+        }`
+      );
+    }
+
+    // 6. Invalidate and update local cache so dashboard and tables refresh immediately
+    if (cachedStandaloneData) {
+      cachedStandaloneData = {
+        ...cachedStandaloneData,
+        importBatches: (cachedStandaloneData.importBatches ?? []).filter((b) => b.id !== cleanBatchId),
+        trips: (cachedStandaloneData.trips ?? []).filter((t) => t.importBatchId !== cleanBatchId),
+        mileageLogs: (cachedStandaloneData.mileageLogs ?? []).filter((m) => m.importBatchId !== cleanBatchId),
+        mealExpenses: (cachedStandaloneData.mealExpenses ?? []).filter((m) => m.importBatchId !== cleanBatchId),
+      };
+    }
+    cachedStandaloneData = null;
+
+    // 7. Audit trail
+    try {
+      await appendStandaloneAuditLog({
+        action: 'DELETE_IMPORT_BATCH',
+        entityType: 'IMPORT',
+        entityId: cleanBatchId,
+        summary: `Lote de importação ${cleanBatchId} (${tripDocIds.size} viagens) excluído com sucesso da base de dados.`,
+      });
+    } catch (logErr) {
+      console.warn('Falha ao registrar log de auditoria de exclusão do lote:', logErr);
+    }
+
+    return {
+      success: true,
+      deletedTrips: tripDocIds.size,
+      batchId: cleanBatchId,
+    };
   },
 
   async uploadAttachment(

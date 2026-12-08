@@ -8,14 +8,17 @@ import {
   FileSpreadsheet,
   History,
   Info,
+  Loader2,
   Lock,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { api } from '../services/api.ts';
-import type { ImportBatchLog, ImportDataType, UserRole } from '../types.ts';
+import type { ImportBatchLog, ImportDataType, Trip, UserRole } from '../types.ts';
 import {
   mergeAuxInputsMetadata,
   parseImportWorkbookBuffer,
@@ -31,6 +34,7 @@ import type { ImportPreviewReport, ImportRowActionStatus } from '../utils/logist
 
 interface ImportCenterPageProps {
   importBatches: ImportBatchLog[];
+  trips?: Trip[];
   userRole: UserRole;
   onRefreshData: () => Promise<void>;
 }
@@ -151,6 +155,7 @@ function mergeDistinctHeaders(files: LoadedImportFile[]): string[] {
 
 export function ImportCenterPage({
   importBatches,
+  trips = [],
   userRole,
   onRefreshData,
 }: ImportCenterPageProps) {
@@ -171,7 +176,74 @@ export function ImportCenterPage({
   const [committing, setCommitting] = useState(false);
   const [lastBatchResult, setLastBatchResult] = useState<ImportBatchLog | null>(null);
   const [inspectingBatch, setInspectingBatch] = useState<ImportBatchLog | null>(null);
+  const [deletingBatch, setDeletingBatch] = useState<ImportBatchLog | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteSuccessNotice, setDeleteSuccessNotice] = useState<string | null>(null);
+  const [resumingBatch, setResumingBatch] = useState<ImportBatchLog | null>(null);
+  const [reconcilingBatchId, setReconcilingBatchId] = useState<string | null>(null);
+  const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const pendingTrips = useMemo(() => {
+    return trips.filter(
+      (t) =>
+        t.dataOrigin === 'IMPORTACAO' &&
+        (t.driverVinculado === false || t.vehicleVinculado === false || t.factoryVinculado === false)
+    );
+  }, [trips]);
+
+  async function handleConfirmDeleteBatch() {
+    if (!deletingBatch) return;
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      const res = await api.deleteImportBatch(deletingBatch.id);
+      const batchFileName = deletingBatch.fileName;
+      const count = res?.deletedTrips ?? deletingBatch.insertedCount;
+      setDeletingBatch(null);
+      setDeleteSuccessNotice(
+        `Importação "${batchFileName}" e suas ${count} viagem(ns) foram excluídas com sucesso da base de dados.`
+      );
+      await onRefreshData();
+    } catch (err) {
+      console.error('Falha ao excluir lote de importação:', err);
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : 'Falha ao excluir lote de importação. Verifique a conexão com o banco e tente novamente.'
+      );
+    } finally {
+      setIsDeleting(false);
+    }
+  }
+
+  async function handleReconcileOrResume(batch: ImportBatchLog) {
+    if (!canImport) return;
+    setReconcilingBatchId(batch.id);
+    setError(null);
+    setReconcileNotice(null);
+    try {
+      const res = await api.reconcileImportBatch(batch.id);
+      setReconcileNotice(res.message);
+      await onRefreshData();
+      if (!res.recovered) {
+        setResumingBatch(batch);
+        setImportType(batch.importType);
+        if (typeof window !== 'undefined') {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao reconciliar lote no Firestore. Tente novamente.'
+      );
+    } finally {
+      setReconcilingBatchId(null);
+    }
+  }
 
   const fieldSpecs = IMPORT_FIELD_SPECS[importType];
 
@@ -352,17 +424,22 @@ export function ImportCenterPage({
         allowOverwriteRealtime: isAdmin && allowOverwriteRealtime,
         auxInputs: mergedAuxInputs,
         sheetsProcessed,
+        resumeBatchId: resumingBatch?.id,
       });
       setLastBatchResult(batch);
+      setResumingBatch(null);
+      setReconcileNotice(null);
+      await onRefreshData();
+      // Only clear temporary preview and file buffers after Firestore persistence & refresh succeed
       setPreviewReport(null);
       setSelectedFiles([]);
       setRawRows([]);
       setHeaders([]);
       setFileName('');
       setMapping({});
-      await onRefreshData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao efetivar importação.');
+      await onRefreshData().catch(() => undefined);
     } finally {
       setCommitting(false);
     }
@@ -415,15 +492,65 @@ export function ImportCenterPage({
         </div>
       )}
 
+      {reconcileNotice && (
+        <div
+          role="status"
+          className="rounded-xl bg-cyan-500/15 border border-cyan-400/35 px-4 py-3 text-xs text-cyan-100 flex items-center justify-between gap-2"
+        >
+          <span>{reconcileNotice}</span>
+          <button
+            type="button"
+            onClick={() => setReconcileNotice(null)}
+            aria-label="Fechar aviso de reconciliação"
+            className="cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {resumingBatch && (
+        <div
+          role="status"
+          className="rounded-xl bg-amber-500/15 border border-amber-400/40 px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            Retomando lote <strong className="font-mono text-white">{resumingBatch.id}</strong> (
+            {resumingBatch.fileName}). Selecione a planilha abaixo e confirme para gravar diretamente neste mesmo lote sem criar duplicidade.
+          </span>
+          <button
+            type="button"
+            onClick={() => setResumingBatch(null)}
+            className="px-2.5 py-1 rounded-lg bg-slate-900/70 hover:bg-slate-900 text-amber-200 font-semibold cursor-pointer"
+          >
+            Cancelar retomada
+          </button>
+        </div>
+      )}
+
       {lastBatchResult && (
         <div
           role="status"
-          className="rounded-2xl bg-emerald-500/15 border border-emerald-400/40 p-4 space-y-2.5 text-xs"
+          className={`rounded-2xl p-4 space-y-2.5 text-xs border ${
+            lastBatchResult.status === 'CONCLUIDO_PARCIALMENTE'
+              ? 'bg-cyan-500/15 border-cyan-400/40'
+              : 'bg-emerald-500/15 border-emerald-400/40'
+          }`}
         >
           <div className="flex items-center justify-between">
-            <span className="font-bold text-emerald-200 flex items-center gap-2 text-sm">
+            <span
+              className={`font-bold flex items-center gap-2 text-sm ${
+                lastBatchResult.status === 'CONCLUIDO_PARCIALMENTE'
+                  ? 'text-cyan-200'
+                  : 'text-emerald-200'
+              }`}
+            >
               <CheckCircle2 className="h-4 w-4" />
-              Importação Concluída e Persistida: {lastBatchResult.fileName}
+              {lastBatchResult.status === 'CONCLUIDO_PARCIALMENTE'
+                ? `Importação Concluída Parcialmente: ${lastBatchResult.fileName}`
+                : lastBatchResult.status === 'CONCLUIDO_COM_PENDENCIAS'
+                ? `Importação Concluída com Pendências de Vínculo: ${lastBatchResult.fileName}`
+                : `Importação Concluída e Persistida: ${lastBatchResult.fileName}`}
             </span>
             <button
               type="button"
@@ -437,6 +564,11 @@ export function ImportCenterPage({
           <p className="text-slate-100">{lastBatchResult.summary}</p>
           <div className="flex flex-wrap gap-3 font-mono text-[11px] text-emerald-200">
             <span>Inseridos: {lastBatchResult.insertedCount}</span>
+            {typeof lastBatchResult.persistedTripsCount === 'number' && (
+              <span className="text-cyan-200">
+                Confirmados no Firebase: {lastBatchResult.persistedTripsCount}
+              </span>
+            )}
             <span>Atualizados: {lastBatchResult.updatedCount}</span>
             <span>Com pendência (alerta): {lastBatchResult.pendingCount ?? 0}</span>
             <span>Duplicidades ignoradas: {lastBatchResult.skippedDuplicateCount}</span>
@@ -621,7 +753,7 @@ export function ImportCenterPage({
             <div className="flex items-start gap-2.5 rounded-xl bg-blue-500/10 border border-cyan-400/30 p-3 text-xs text-cyan-100">
               <ShieldCheck className="h-4 w-4 text-cyan-300 shrink-0 mt-0.5" />
               <span>
-                <strong className="text-cyan-200">Vínculo exclusivo com cadastros oficiais do Firebase:</strong> motoristas (<span className="font-mono">COD MOTORISTA</span>), fábricas (<span className="font-mono">COD FÁBRICA</span>) e carretas utilizam somente os registros existentes no banco (sem criação automática). Linhas com código/placa não cadastrado são rejeitadas; viagens com Carreta em branco são importadas com veículo pendente de associação.
+                <strong className="text-cyan-200">Vínculo oficial com Firebase (sem perda de viagens):</strong> motoristas (<span className="font-mono">COD MOTORISTA</span>), fábricas (<span className="font-mono">COD FÁBRICA</span>) e carretas utilizam os registros existentes no Firebase (sem criação automática). Se algum código ou placa ainda não estiver cadastrado, a viagem é importada normalmente com <strong>vínculo pendente</strong> e será associada automaticamente ao realizar o cadastro oficial.
               </span>
             </div>
 
@@ -762,25 +894,38 @@ export function ImportCenterPage({
                       </td>
                       <td className="px-4 py-2.5 text-slate-200 space-y-1">
                         <div>{row.rejectionReason || row.message}</div>
-                        {(row.matchedDriver || row.matchedFactory || row.matchedVehicle || row.vehiclePendingAssociation) && (
+                        {(row.matchedDriver ||
+                          row.matchedFactory ||
+                          row.matchedVehicle ||
+                          row.driverPendingAssociation ||
+                          row.factoryPendingAssociation ||
+                          row.vehiclePendingAssociation) && (
                           <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
-                            {row.matchedDriver && (
+                            {row.matchedDriver ? (
                               <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-cyan-200 border border-blue-400/25">
                                 Mot: {row.matchedDriver.code} — {row.matchedDriver.name}
                               </span>
-                            )}
-                            {row.matchedFactory && (
+                            ) : row.driverPendingAssociation && row.status !== 'ERROR' ? (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-400/30">
+                                Mot: {row.mappedValues.driverCode || row.mappedValues.driverRef || 'Pendente'} (Vínculo pendente)
+                              </span>
+                            ) : null}
+                            {row.matchedFactory ? (
                               <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-cyan-200 border border-blue-400/25">
                                 Fáb: {row.matchedFactory.code} — {row.matchedFactory.name} ({row.matchedFactory.uf})
                               </span>
-                            )}
+                            ) : row.factoryPendingAssociation && row.status !== 'ERROR' ? (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-400/30">
+                                Fáb: {row.mappedValues.factoryCode || row.mappedValues.factoryRef || 'Pendente'} (Vínculo pendente)
+                              </span>
+                            ) : null}
                             {row.matchedVehicle ? (
                               <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-cyan-200 border border-blue-400/25">
                                 Veíc: {row.matchedVehicle.plate}
                               </span>
                             ) : row.vehiclePendingAssociation && row.status !== 'ERROR' ? (
                               <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-400/30">
-                                Veíc: Pendente de associação
+                                Veíc: {row.mappedValues.vehicleRef || 'Em branco'} (Vínculo pendente)
                               </span>
                             ) : null}
                           </div>
@@ -805,6 +950,66 @@ export function ImportCenterPage({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Vínculos Pendentes Conference Area */}
+      {pendingTrips.length > 0 && (
+        <div className="rounded-2xl bg-amber-500/10 border border-amber-400/30 p-5">
+          <div className="flex items-center gap-2 mb-2">
+            <AlertTriangle className="h-5 w-5 text-amber-400" />
+            <h3 className="text-sm font-bold text-white">Vínculos Pendentes — Aguardando Cadastro</h3>
+          </div>
+          <p className="text-xs text-slate-300 mb-3">
+            Existem <strong className="text-amber-300 font-mono">{pendingTrips.length}</strong> viagem(ns) importada(s) com motorista, fábrica ou veículo ainda não cadastrados. Assim que você realizar o cadastro oficial no sistema (por código ou placa), o vínculo será concluído automaticamente.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-48 overflow-y-auto">
+            {pendingTrips.slice(0, 12).map((pt) => (
+              <div key={pt.id} className="rounded-xl bg-[#07112B] border border-amber-400/20 p-2.5 text-xs">
+                <div className="flex justify-between font-mono text-cyan-300">
+                  <span>#{pt.tripNumber}</span>
+                  <span className="text-[10px] text-slate-400">{pt.sourceFileName || 'Importação'}</span>
+                </div>
+                <div className="mt-1 text-slate-200 text-[11px] space-y-0.5">
+                  <div>
+                    Mot:{' '}
+                    <strong className={pt.driverVinculado === false ? 'text-amber-300 font-semibold' : 'text-white'}>
+                      {pt.driverCode} — {pt.driverName}
+                    </strong>
+                  </div>
+                  <div>
+                    Fáb:{' '}
+                    <strong className={pt.factoryVinculado === false ? 'text-amber-300 font-semibold' : 'text-white'}>
+                      {pt.factoryCode} — {pt.factoryName}
+                    </strong>
+                  </div>
+                  <div>
+                    Veíc:{' '}
+                    <strong className={pt.vehicleVinculado === false ? 'text-amber-300 font-semibold' : 'text-white'}>
+                      {pt.vehiclePlate || 'Não informada'}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {deleteSuccessNotice && (
+        <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/35 p-3.5 text-xs text-emerald-200 flex items-center justify-between shadow-lg">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+            <span className="font-medium">{deleteSuccessNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeleteSuccessNotice(null)}
+            className="text-slate-400 hover:text-white cursor-pointer ml-3 p-1 rounded-md hover:bg-white/5"
+            title="Fechar"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -844,7 +1049,30 @@ export function ImportCenterPage({
                       {IMPORT_TYPE_LABELS[batch.importType]}
                     </td>
                     <td className="px-4 py-3 text-white">
-                      <div className="font-medium">{batch.fileName}</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{batch.fileName}</span>
+                        {batch.status && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                              batch.status === 'CONCLUIDO'
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
+                                : batch.status === 'CONCLUIDO_COM_PENDENCIAS'
+                                ? 'bg-amber-500/15 text-amber-200 border-amber-400/30'
+                                : batch.status === 'CONCLUIDO_PARCIALMENTE'
+                                ? 'bg-cyan-500/15 text-cyan-200 border-cyan-400/35'
+                                : batch.status === 'PROCESSANDO'
+                                ? 'bg-blue-500/15 text-blue-200 border-blue-400/30'
+                                : 'bg-rose-500/15 text-rose-300 border-rose-400/30'
+                            }`}
+                          >
+                            {batch.status === 'CONCLUIDO_COM_PENDENCIAS'
+                              ? 'CONCLUÍDO C/ PENDÊNCIAS'
+                              : batch.status === 'CONCLUIDO_PARCIALMENTE'
+                              ? 'CONCLUÍDO PARCIALMENTE'
+                              : batch.status}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-400">{batch.summary}</div>
                       {batch.periodLabels && batch.periodLabels.length > 0 && (
                         <div className="mt-1 flex flex-wrap gap-1">
@@ -882,6 +1110,38 @@ export function ImportCenterPage({
                         >
                           <Info className="h-3 w-3" />
                           Alertas ({batch.warnings.length})
+                        </button>
+                      )}
+                      {isAdmin &&
+                        (batch.status === 'ERRO' ||
+                          batch.status === 'PROCESSANDO' ||
+                          batch.status === 'CONCLUIDO_PARCIALMENTE') && (
+                          <button
+                            type="button"
+                            disabled={reconcilingBatchId === batch.id}
+                            onClick={() => handleReconcileOrResume(batch)}
+                            title="Verificar registros salvos no Firestore e retomar/reconciliar este lote"
+                            className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50 cursor-pointer"
+                          >
+                            {reconcilingBatchId === batch.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <RefreshCw className="h-3 w-3" />
+                            )}
+                            Retomar / Reconciliar
+                          </button>
+                        )}
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeletingBatch(batch);
+                            setDeleteError(null);
+                          }}
+                          title="Excluir Importação"
+                          className="ml-2 p-1 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 cursor-pointer inline-flex items-center"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </td>
@@ -926,6 +1186,70 @@ export function ImportCenterPage({
                   {w}
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deletingBatch && (
+        <div
+          className="fixed inset-0 z-[70] bg-[#020612]/80 flex items-center justify-center p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar exclusão de lote"
+        >
+          <div className="surface-card rounded-2xl max-w-md w-full p-6 border border-rose-500/35 shadow-2xl space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-xl bg-rose-500/20 border border-rose-500/30 flex items-center justify-center text-rose-300 shrink-0">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h4 className="text-base font-bold text-white">Excluir Importação</h4>
+                <p className="text-xs text-slate-400">{deletingBatch.fileName}</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Tem certeza de que deseja excluir esta importação? Todas as viagens vinculadas a este lote serão removidas permanentemente da base de dados e deixarão de ser consideradas nos indicadores e relatórios. Esta ação não poderá ser desfeita.
+            </p>
+
+            <div className="rounded-xl bg-[#07112B] border border-blue-500/20 p-3 text-xs space-y-1 font-mono text-slate-300">
+              <div>Data: {new Date(deletingBatch.createdAt).toLocaleString('pt-BR')}</div>
+              <div>Viagens registradas: {deletingBatch.insertedCount}</div>
+              <div>Pendências: {deletingBatch.pendingCount ?? 0}</div>
+            </div>
+
+            {deleteError && (
+              <div className="rounded-xl bg-rose-500/15 border border-rose-500/35 p-3 text-xs text-rose-200 flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-rose-100">Não foi possível excluir</div>
+                  <div className="text-slate-300 leading-normal">{deleteError}</div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => {
+                  setDeletingBatch(null);
+                  setDeleteError(null);
+                }}
+                className="px-4 py-2 text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 rounded-xl cursor-pointer transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDeleteBatch}
+                className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-60 rounded-xl cursor-pointer shadow-lg shadow-rose-950/40 inline-flex items-center gap-2 transition-colors"
+              >
+                {isDeleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {isDeleting ? 'Excluindo...' : deleteError ? 'Tentar Novamente' : 'Confirmar Exclusão'}
+              </button>
             </div>
           </div>
         </div>

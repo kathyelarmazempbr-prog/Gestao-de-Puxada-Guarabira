@@ -216,11 +216,14 @@ export function SettingsPage({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-white tracking-tight">Configurações e Acessos</h2>
-        <p className="text-sm text-slate-400 mt-0.5">
-          Parâmetros operacionais, regras do aplicativo do motorista, controle de usuários e auditoria
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
+        <div>
+          <span className="text-[11px] font-bold text-blue-400 tracking-wider uppercase">Controle Operacional / Governança</span>
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mt-0.5">Configurações e Acessos</h2>
+          <p className="text-xs sm:text-sm text-slate-400 mt-1">
+            Parâmetros operacionais, regras do aplicativo do motorista, gestão de usuários e auditoria
+          </p>
+        </div>
       </div>
 
       {/* Platform Settings */}

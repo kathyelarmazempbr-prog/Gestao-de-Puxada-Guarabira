@@ -431,11 +431,18 @@ export const api = {
     allowOverwriteRealtime?: boolean;
     auxInputs?: ParsedInputsMetadata;
     sheetsProcessed?: string[];
+    resumeBatchId?: string;
   }) =>
     firebaseAdapter.commitImport(payload),
 
+  reconcileImportBatch: (batchId: string) =>
+    firebaseAdapter.reconcileImportBatch(batchId),
+
   updateSettings: (payload: Partial<PlatformSettings>) =>
     firebaseAdapter.updateSettings(payload),
+
+  deleteImportBatch: (batchId: string) =>
+    firebaseAdapter.deleteImportBatch(batchId),
 };
 
 export function subscribeRealtimeSocket(

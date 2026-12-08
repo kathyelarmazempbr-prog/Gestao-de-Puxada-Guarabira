@@ -63,6 +63,8 @@ interface SchedulingPageProps {
   allowSimultaneousDriverTrips?: boolean;
   onRefresh: () => void;
   onToast: (msg: string) => void;
+  initialAction?: 'new-trip' | 'new-timeoff' | null;
+  onClearInitialAction?: () => void;
 }
 
 type SchedulingTab = 'weekly' | 'monthly' | 'list' | 'timeoffs';
@@ -114,6 +116,8 @@ export function SchedulingPage({
   allowSimultaneousDriverTrips = false,
   onRefresh,
   onToast,
+  initialAction,
+  onClearInitialAction,
 }: SchedulingPageProps) {
   const isAdmin = currentUser.role === 'ADMINISTRADOR';
   const canScheduleTrips = isAdmin || currentUser.role === 'OPERADOR';
@@ -426,6 +430,16 @@ export function SchedulingPage({
     setTimeOffModalOpen(true);
   }
 
+  useEffect(() => {
+    if (initialAction === 'new-trip') {
+      openNewScheduleModal();
+      onClearInitialAction?.();
+    } else if (initialAction === 'new-timeoff') {
+      openNewTimeOffModal();
+      onClearInitialAction?.();
+    }
+  }, [initialAction]);
+
   async function handleSaveSchedule(e: FormEvent) {
     e.preventDefault();
     if (!schDriverId || !schFactoryId || !schVehicleId || !schDate) {
@@ -597,37 +611,38 @@ export function SchedulingPage({
       {/* Page Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-cyan-400 flex items-center gap-1.5">
-            <CalendarClock className="h-3.5 w-3.5" />
-            Gestão Central de Escala e Folgas
-          </p>
+          <div className="flex items-center gap-2 text-xs text-blue-400 font-semibold tracking-wider uppercase">
+            <span>Escala & Folgas</span>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span>Gestão Operacional</span>
+          </div>
           <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mt-0.5">
             Programação Operacional
           </h2>
-          <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Defina motoristas, veículos, fábricas e datas programadas. Motoristas apenas visualizam e assumem suas viagens atribuídas.
+          <p className="text-xs text-slate-400 mt-1">
+            Planejamento de escalas, viagens atribuídas e controle de folgas
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {canManageTimeOffs && (
             <button
               type="button"
               onClick={() => openNewTimeOffModal()}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0B1736] hover:bg-amber-500/15 border border-amber-400/35 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0e1830] hover:bg-white/10 border border-white/10 text-xs font-semibold text-amber-300 transition-colors cursor-pointer"
             >
-              <CalendarOff className="h-4 w-4 text-amber-300" />
-              Programar Folga
+              <CalendarOff className="h-4 w-4" />
+              <span>Programar Folga</span>
             </button>
           )}
           {canScheduleTrips && (
             <button
               type="button"
               onClick={() => openNewScheduleModal()}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#1D4ED8] to-[#06B6D4] hover:from-[#2563EB] hover:to-[#22D3EE] text-xs font-bold text-white shadow-md shadow-blue-950/50 transition-all cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white transition-colors cursor-pointer shadow-sm"
             >
               <Plus className="h-4 w-4" />
-              Programar Viagem
+              <span>Programar Viagem</span>
             </button>
           )}
         </div>

@@ -110,7 +110,7 @@ test('Official code matching is strict, preserves leading zeros, uses user matri
   assert.equal(findVehicleMatch('QFT5743', vehicles), undefined);
 });
 
-test('Novembro-2026 CSV against live baseline entities accepts Row 7 (blank CARRETA) and rejects 41 unregistered rows with explicit reasons', () => {
+test('Novembro-2026 CSV against partial baseline entities accepts all 42 rows (including G1053/G1110) with pending links and 0 critical errors', () => {
   const csvPath = path.resolve(process.cwd(), 'public/assets/aistudio/Novembro-2026_e4b3c6b8.CSV');
   const buf = fs.readFileSync(csvPath);
   const arrayBuf = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
@@ -132,33 +132,76 @@ test('Novembro-2026 CSV against live baseline entities accepts Row 7 (blank CARR
     mealExpenses: [],
   });
 
-  // Row 7 matches driver 9013 + factory 950 with blank CARRETA -> allowed with vehicle pending association
-  assert.equal(preview.readyInsertCount, 1);
-  assert.equal(preview.pendingVehicleCount, 1);
-  assert.equal(preview.errorCount, 41);
+  // All 42 rows MUST be accepted for import even when driver/factory/vehicle are not yet registered
+  assert.equal(preview.readyInsertCount, 42);
+  assert.equal(preview.errorCount, 0);
   assert.equal(preview.linkedDriversCount, 1);
   assert.equal(preview.linkedFactoriesCount, 1);
   assert.equal(preview.linkedVehiclesCount, 0);
 
+  // Row 7 matches driver 9013 + factory 950 with blank CARRETA -> vehicle pending
   const row7 = preview.rows.find((r) => r.originalRowIndex === 7);
   assert.equal(row7?.status, 'READY_INSERT');
   assert.equal(row7?.matchedDriver?.id, 'drv-9013');
   assert.equal(row7?.matchedFactory?.id, '950');
   assert.equal(row7?.matchedVehicle, undefined);
+  assert.equal(row7?.driverPendingAssociation, false);
+  assert.equal(row7?.factoryPendingAssociation, false);
   assert.equal(row7?.vehiclePendingAssociation, true);
   assert.ok(row7?.pendingFields.includes('vehiclePlate'));
   assert.equal(row7?.willAutoRegister.length, 0);
 
-  // Every rejected row names the missing official code/plate
+  // Row 2 has driver 9013 + factory 950 + unregistered vehicle RLT5J54 -> READY_INSERT with vehicle pending
   const row2 = preview.rows.find((r) => r.originalRowIndex === 2);
-  assert.equal(row2?.status, 'ERROR');
-  assert.ok(row2?.rejectionReason?.includes('RLT5J54'));
+  assert.equal(row2?.status, 'READY_INSERT');
+  assert.equal(row2?.vehiclePendingAssociation, true);
+  assert.ok(row2?.warnings.some((w) => w.includes('RLT5J54')));
 
+  // Row 13 has unregistered G1060, factory 436, vehicle RLT5J44 -> READY_INSERT with pending entity alerts
   const row13 = preview.rows.find((r) => r.originalRowIndex === 13);
-  assert.equal(row13?.status, 'ERROR');
-  assert.ok(row13?.rejectionReason?.includes('G1060'));
-  assert.ok(row13?.rejectionReason?.includes('436'));
-  assert.ok(row13?.rejectionReason?.includes('RLT5J44'));
+  assert.equal(row13?.status, 'READY_INSERT');
+  assert.equal(row13?.driverPendingAssociation, true);
+  assert.equal(row13?.factoryPendingAssociation, true);
+  assert.equal(row13?.vehiclePendingAssociation, true);
+  assert.ok(row13?.pendingFields.includes('driverLink'));
+  assert.ok(row13?.pendingFields.includes('factoryLink'));
+  assert.ok(row13?.pendingFields.includes('vehiclePlate'));
+  assert.ok(row13?.warnings.some((w) => w.includes('G1060')));
+  assert.ok(row13?.warnings.some((w) => w.includes('436')));
+  assert.ok(row13?.warnings.some((w) => w.includes('RLT5J44')));
+
+  // Unregistered G1053 and G1110 rows are accepted (NEVER rejected)
+  const pendingDrivers = preview.rows.filter(
+    (r) => r.mappedValues.driverCode === 'G1053' || r.mappedValues.driverCode === 'G1110'
+  );
+  assert.ok(pendingDrivers.length > 0);
+  for (const r of pendingDrivers) {
+    assert.equal(r.status, 'READY_INSERT');
+    assert.equal(r.driverPendingAssociation, true);
+  }
+});
+
+test('Only rows lacking minimum structural trip identity are marked ERROR', () => {
+  const preview = validateAndPreviewImportRows({
+    importType: 'TRIPS',
+    rawRows: [
+      {
+        __sourceFileName: 'invalida.csv',
+        __sourceSheetName: 'DADOS',
+        __originalRowIndex: 2,
+        OBS: 'Anotação solta sem motorista, fábrica, placa, data ou pedido',
+      },
+    ],
+    mapping: { notes: 'OBS' },
+    drivers: [],
+    factories: [],
+    vehicles: [],
+    trips: [],
+    mileageLogs: [],
+    mealExpenses: [],
+  });
+  assert.equal(preview.errorCount, 1);
+  assert.equal(preview.rows[0]?.status, 'ERROR');
 });
 
 test('Novembro-2026 CSV with all official entities registered imports all 42 rows, handles divergent-name alert, and blocks duplicates on re-import', () => {

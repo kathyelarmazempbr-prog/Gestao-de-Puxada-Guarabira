@@ -248,21 +248,17 @@ export function PerformanceCenterPage({
       {/* Module Header + Sub-tabs */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-blue-600/20 border border-cyan-400/30 text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-300">
-              <Activity className="h-3 w-3" />
-              Central de Desempenho
-            </span>
-            <span className="text-[11px] font-mono text-slate-400">
-              {filteredTrips.length} viagem(ns) concluída(s) no recorte · {activePeriodText}
-            </span>
+          <div className="flex items-center gap-2 text-xs text-blue-400 font-semibold tracking-wider uppercase">
+            <span>Indicadores & Performance</span>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="text-slate-400 font-mono tabular-nums">{filteredTrips.length} viagem(ns) · {activePeriodText}</span>
           </div>
-          <h2 className="text-2xl font-bold text-white tracking-tight mt-1">
-            Indicadores Operacionais (KPIs) e Produtividade
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mt-0.5">
+            Indicadores Operacionais e Produtividade
           </h2>
         </div>
 
-        <div className="flex flex-wrap gap-1.5 rounded-2xl bg-[#060E23] p-1.5 border border-blue-500/20">
+        <div className="flex flex-wrap gap-1 rounded-xl bg-[#0c1529] p-1 border border-white/10">
           {SUB_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -271,14 +267,14 @@ export function PerformanceCenterPage({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-gradient-to-r from-[#1D4ED8] to-[#0EA5E9] text-white shadow-md shadow-blue-950/40'
-                    : 'text-slate-300 hover:text-white hover:bg-blue-500/10'
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
-                {tab.label}
+                <span>{tab.label}</span>
               </button>
             );
           })}

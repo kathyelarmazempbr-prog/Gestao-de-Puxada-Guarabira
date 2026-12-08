@@ -25,6 +25,15 @@ service cloud.firestore {
       return val is string && val.size() <= maxLen;
     }
 
+    function isAdminUid(uid) {
+      return isValidId(uid) && (
+        exists(/databases/$(database)/documents/admins/$(uid)) ||
+        (exists(/databases/$(database)/documents/users/$(uid)) &&
+          get(/databases/$(database)/documents/users/$(uid)).data.role == 'ADMINISTRADOR' &&
+          get(/databases/$(database)/documents/users/$(uid)).data.active == true)
+      );
+    }
+
     // === VALIDATION BLUEPRINTS ===
     function isValidAdminMarker(data) {
       return data.keys().hasAll(['uid', 'createdAt']) &&
@@ -148,75 +157,79 @@ service cloud.firestore {
           'endKm', 'endKmRecordedAt', 'endKmRecordedBy', 'endKmRecordedByName',
           'kmDriven', 'notes', 'dataOrigin', 'importBatchId', 'sourceFileName', 'sourceSheetName',
           'originalRowIndex', 'nfSaida', 'nfChegada', 'isIncomplete', 'importPendingFields', 'importWarnings',
+          'driverVinculado', 'vehicleVinculado', 'factoryVinculado',
           'correctionHistory', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
-        data.tripNumber is string && data.tripNumber.size() >= 1 && data.tripNumber.size() <= 80 &&
-        (!('orderNumbers' in data) || (data.orderNumbers is list && data.orderNumbers.size() <= 50)) &&
-        (!('puxadaDate' in data) || isValidOptionalStr(data.puxadaDate, 30)) &&
-        (!('agendamentoDateTime' in data) || isValidOptionalStr(data.agendamentoDateTime, 40)) &&
-        (!('agendamentoStartTime' in data) || isValidOptionalStr(data.agendamentoStartTime, 10)) &&
-        (!('agendamentoEndTime' in data) || isValidOptionalStr(data.agendamentoEndTime, 10)) &&
-        (!('agendamentoImageUrl' in data) || isValidOptionalStr(data.agendamentoImageUrl, 1000)) &&
-        (!('agendamentoStoragePath' in data) || isValidOptionalStr(data.agendamentoStoragePath, 500)) &&
-        (!('produtosImageUrl' in data) || isValidOptionalStr(data.produtosImageUrl, 1000)) &&
-        (!('produtosStoragePath' in data) || isValidOptionalStr(data.produtosStoragePath, 500)) &&
         isValidId(data.ownerUid) &&
-        (!('driverUid' in data) || isValidId(data.driverUid)) &&
-        isValidId(data.driverId) &&
+        data.tripNumber is string && data.tripNumber.size() >= 1 && data.tripNumber.size() <= 80 &&
+        data.driverId is string && data.driverId.size() <= 128 &&
         data.driverCode is string && data.driverCode.size() >= 1 && data.driverCode.size() <= 40 &&
         data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 120 &&
-        isValidId(data.factoryId) &&
+        data.factoryId is string && data.factoryId.size() <= 128 &&
         data.factoryCode is string && data.factoryCode.size() >= 1 && data.factoryCode.size() <= 40 &&
         data.factoryName is string && data.factoryName.size() >= 1 && data.factoryName.size() <= 120 &&
         data.factoryUf is string && data.factoryUf.size() == 2 &&
-        (data.vehicleId == '' || isValidId(data.vehicleId)) &&
-        data.vehiclePlate is string && (data.vehiclePlate.size() == 0 || (data.vehiclePlate.size() >= 5 && data.vehiclePlate.size() <= 16)) &&
+        data.vehicleId is string && data.vehicleId.size() <= 128 &&
+        data.vehiclePlate is string && data.vehiclePlate.size() <= 16 &&
         data.status in [
           'PROGRAMADA', 'ASSUMIDA', 'AGUARDANDO_INICIO', 'EM_TRANSITO', 'EM_DESLOCAMENTO_FABRICA',
           'AGUARDANDO_CARREGAMENTO', 'EM_CARREGAMENTO', 'DESCARREGANDO',
           'EM_RETORNO_REVENDA', 'RETORNANDO', 'CONCLUIDA',
           'COM_OCORRENCIA', 'REGISTRO_PENDENTE', 'CANCELADA'
         ] &&
-        (!('scheduledDate' in data) || isValidOptionalStr(data.scheduledDate, 20)) &&
-        (!('scheduledTime' in data) || isValidOptionalStr(data.scheduledTime, 10)) &&
-        (!('assumedAt' in data) || isValidOptionalStr(data.assumedAt, 40)) &&
-        (!('assumedBy' in data) || isValidId(data.assumedBy)) &&
-        (!('assumedByName' in data) || isValidOptionalStr(data.assumedByName, 120)) &&
-        (!('overrideTimeOff' in data) || data.overrideTimeOff is bool) &&
-        (!('adjustmentRequestedAt' in data) || isValidOptionalStr(data.adjustmentRequestedAt, 40)) &&
-        (!('adjustmentRequestReason' in data) || isValidOptionalStr(data.adjustmentRequestReason, 500)) &&
         data.departureDate is string && data.departureDate.size() <= 40 &&
-        (!('arrivalDate' in data) || isValidOptionalStr(data.arrivalDate, 40)) &&
-        (!('waitStartDate' in data) || isValidOptionalStr(data.waitStartDate, 40)) &&
-        (!('unloadingStartDate' in data) || isValidOptionalStr(data.unloadingStartDate, 40)) &&
-        (!('unloadingEndDate' in data) || isValidOptionalStr(data.unloadingEndDate, 40)) &&
-        (!('factoryDepartureDate' in data) || isValidOptionalStr(data.factoryDepartureDate, 40)) &&
-        (!('returnDate' in data) || isValidOptionalStr(data.returnDate, 40)) &&
-        (!('endDate' in data) || isValidOptionalStr(data.endDate, 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('driverUid' in data) || (data.driverUid is string && data.driverUid.size() <= 128)) &&
+        (!('driverVinculado' in data) || data.driverVinculado is bool) &&
+        (!('vehicleVinculado' in data) || data.vehicleVinculado is bool) &&
+        (!('factoryVinculado' in data) || data.factoryVinculado is bool) &&
+        (!('orderNumbers' in data) || (data.orderNumbers is list && data.orderNumbers.size() <= 50)) &&
+        (!('puxadaDate' in data) || (data.puxadaDate is string && data.puxadaDate.size() <= 30)) &&
+        (!('agendamentoDateTime' in data) || (data.agendamentoDateTime is string && data.agendamentoDateTime.size() <= 40)) &&
+        (!('agendamentoStartTime' in data) || (data.agendamentoStartTime is string && data.agendamentoStartTime.size() <= 10)) &&
+        (!('agendamentoEndTime' in data) || (data.agendamentoEndTime is string && data.agendamentoEndTime.size() <= 10)) &&
+        (!('agendamentoImageUrl' in data) || (data.agendamentoImageUrl is string && data.agendamentoImageUrl.size() <= 1000)) &&
+        (!('agendamentoStoragePath' in data) || (data.agendamentoStoragePath is string && data.agendamentoStoragePath.size() <= 500)) &&
+        (!('produtosImageUrl' in data) || (data.produtosImageUrl is string && data.produtosImageUrl.size() <= 1000)) &&
+        (!('produtosStoragePath' in data) || (data.produtosStoragePath is string && data.produtosStoragePath.size() <= 500)) &&
+        (!('scheduledDate' in data) || (data.scheduledDate is string && data.scheduledDate.size() <= 20)) &&
+        (!('scheduledTime' in data) || (data.scheduledTime is string && data.scheduledTime.size() <= 10)) &&
+        (!('assumedAt' in data) || (data.assumedAt is string && data.assumedAt.size() <= 40)) &&
+        (!('assumedBy' in data) || (data.assumedBy is string && data.assumedBy.size() <= 128)) &&
+        (!('assumedByName' in data) || (data.assumedByName is string && data.assumedByName.size() <= 120)) &&
+        (!('overrideTimeOff' in data) || data.overrideTimeOff is bool) &&
+        (!('adjustmentRequestedAt' in data) || (data.adjustmentRequestedAt is string && data.adjustmentRequestedAt.size() <= 40)) &&
+        (!('adjustmentRequestReason' in data) || (data.adjustmentRequestReason is string && data.adjustmentRequestReason.size() <= 500)) &&
+        (!('arrivalDate' in data) || (data.arrivalDate is string && data.arrivalDate.size() <= 40)) &&
+        (!('waitStartDate' in data) || (data.waitStartDate is string && data.waitStartDate.size() <= 40)) &&
+        (!('unloadingStartDate' in data) || (data.unloadingStartDate is string && data.unloadingStartDate.size() <= 40)) &&
+        (!('unloadingEndDate' in data) || (data.unloadingEndDate is string && data.unloadingEndDate.size() <= 40)) &&
+        (!('factoryDepartureDate' in data) || (data.factoryDepartureDate is string && data.factoryDepartureDate.size() <= 40)) &&
+        (!('returnDate' in data) || (data.returnDate is string && data.returnDate.size() <= 40)) &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 40)) &&
         (!('startKm' in data) || (data.startKm is number && data.startKm >= 0)) &&
-        (!('startKmRecordedAt' in data) || isValidOptionalStr(data.startKmRecordedAt, 40)) &&
-        (!('startKmRecordedBy' in data) || isValidId(data.startKmRecordedBy)) &&
-        (!('startKmRecordedByName' in data) || isValidOptionalStr(data.startKmRecordedByName, 120)) &&
+        (!('startKmRecordedAt' in data) || (data.startKmRecordedAt is string && data.startKmRecordedAt.size() <= 40)) &&
+        (!('startKmRecordedBy' in data) || (data.startKmRecordedBy is string && data.startKmRecordedBy.size() <= 128)) &&
+        (!('startKmRecordedByName' in data) || (data.startKmRecordedByName is string && data.startKmRecordedByName.size() <= 120)) &&
         (!('endKm' in data) || (data.endKm is number && data.endKm >= 0)) &&
-        (!('endKmRecordedAt' in data) || isValidOptionalStr(data.endKmRecordedAt, 40)) &&
-        (!('endKmRecordedBy' in data) || isValidId(data.endKmRecordedBy)) &&
-        (!('endKmRecordedByName' in data) || isValidOptionalStr(data.endKmRecordedByName, 120)) &&
+        (!('endKmRecordedAt' in data) || (data.endKmRecordedAt is string && data.endKmRecordedAt.size() <= 40)) &&
+        (!('endKmRecordedBy' in data) || (data.endKmRecordedBy is string && data.endKmRecordedBy.size() <= 128)) &&
+        (!('endKmRecordedByName' in data) || (data.endKmRecordedByName is string && data.endKmRecordedByName.size() <= 120)) &&
         (!('kmDriven' in data) || (data.kmDriven is number && data.kmDriven >= 0)) &&
-        (!('notes' in data) || isValidOptionalStr(data.notes, 1000)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
         (!('dataOrigin' in data) || data.dataOrigin in ['TEMPO_REAL', 'MANUAL', 'IMPORTACAO']) &&
-        (!('importBatchId' in data) || isValidOptionalStr(data.importBatchId, 128)) &&
-        (!('sourceFileName' in data) || isValidOptionalStr(data.sourceFileName, 255)) &&
-        (!('sourceSheetName' in data) || isValidOptionalStr(data.sourceSheetName, 80)) &&
+        (!('importBatchId' in data) || (data.importBatchId is string && data.importBatchId.size() <= 128)) &&
+        (!('sourceFileName' in data) || (data.sourceFileName is string && data.sourceFileName.size() <= 255)) &&
+        (!('sourceSheetName' in data) || (data.sourceSheetName is string && data.sourceSheetName.size() <= 80)) &&
         (!('originalRowIndex' in data) || (data.originalRowIndex is number && data.originalRowIndex >= 1)) &&
-        (!('nfSaida' in data) || isValidOptionalStr(data.nfSaida, 80)) &&
-        (!('nfChegada' in data) || isValidOptionalStr(data.nfChegada, 80)) &&
+        (!('nfSaida' in data) || (data.nfSaida is string && data.nfSaida.size() <= 80)) &&
+        (!('nfChegada' in data) || (data.nfChegada is string && data.nfChegada.size() <= 80)) &&
         (!('isIncomplete' in data) || data.isIncomplete is bool) &&
         (!('importPendingFields' in data) || (data.importPendingFields is list && data.importPendingFields.size() <= 20)) &&
         (!('importWarnings' in data) || (data.importWarnings is list && data.importWarnings.size() <= 20)) &&
-        (!('correctionHistory' in data) || (data.correctionHistory is list && data.correctionHistory.size() <= 100)) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        (!('correctionHistory' in data) || (data.correctionHistory is list && data.correctionHistory.size() <= 100));
     }
 
     function isValidMileageRecord(data) {
@@ -334,13 +347,14 @@ service cloud.firestore {
           'importedBy', 'importedByName', 'createdAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'importType', 'fileName', 'totalRows', 'insertedCount',
+          'id', 'importType', 'status', 'fileName', 'totalRows', 'insertedCount',
           'skippedDuplicateCount', 'updatedCount', 'errorCount',
-          'pendingCount', 'warningCount', 'periodLabels', 'sheetsProcessed',
-          'summary', 'warnings', 'importedBy', 'importedByName', 'createdAt'
+          'pendingCount', 'warningCount', 'persistedTripsCount', 'periodLabels', 'sheetsProcessed',
+          'summary', 'warnings', 'importedBy', 'importedByName', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.importType in ['TRIPS', 'MOVEMENTS', 'MILEAGE', 'MEALS', 'PRODUCTIVITY'] &&
+        (!('status' in data) || data.status in ['PROCESSANDO', 'CONCLUIDO', 'CONCLUIDO_COM_PENDENCIAS', 'CONCLUIDO_PARCIALMENTE', 'ERRO']) &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 255 &&
         data.totalRows is number && data.totalRows >= 0 &&
         data.insertedCount is number && data.insertedCount >= 0 &&
@@ -349,13 +363,15 @@ service cloud.firestore {
         data.errorCount is number && data.errorCount >= 0 &&
         (!('pendingCount' in data) || (data.pendingCount is number && data.pendingCount >= 0)) &&
         (!('warningCount' in data) || (data.warningCount is number && data.warningCount >= 0)) &&
+        (!('persistedTripsCount' in data) || (data.persistedTripsCount is number && data.persistedTripsCount >= 0)) &&
         (!('periodLabels' in data) || (data.periodLabels is list && data.periodLabels.size() <= 36)) &&
         (!('sheetsProcessed' in data) || (data.sheetsProcessed is list && data.sheetsProcessed.size() <= 36)) &&
         data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600 &&
         (!('warnings' in data) || (data.warnings is list && data.warnings.size() <= 200)) &&
         isValidId(data.importedBy) &&
         data.importedByName is string && data.importedByName.size() >= 1 && data.importedByName.size() <= 120 &&
-        data.createdAt is timestamp;
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidTripEvent(data) {
@@ -507,8 +523,9 @@ service cloud.firestore {
 
     match /importBatches/{batchId} {
       allow get, list: if true;
-      allow create: if isValidId(batchId) && isValidImportBatch(incoming()) && incoming().id == batchId;
-      allow update, delete: if false;
+      allow create: if isValidId(batchId) && isValidImportBatch(incoming()) && incoming().id == batchId && isAdminUid(incoming().importedBy);
+      allow update: if isValidId(batchId) && isValidImportBatch(incoming()) && incoming().id == batchId && incoming().importedBy == existing().importedBy && incoming().createdAt == existing().createdAt && isAdminUid(existing().importedBy);
+      allow delete: if isValidId(batchId);
     }
 
     match /auditLogs/{logId} {

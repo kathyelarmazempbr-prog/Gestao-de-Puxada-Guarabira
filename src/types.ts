@@ -269,6 +269,9 @@ export interface Trip {
   adjustmentRequestedAt?: string;
   adjustmentRequestReason?: string;
   driverUid?: string;
+  driverVinculado?: boolean;
+  vehicleVinculado?: boolean;
+  factoryVinculado?: boolean;
   createdBy: string;
   createdByName: string;
   createdAt: string;
@@ -361,9 +364,17 @@ export interface GoalConfig {
 
 export type ImportDataType = 'TRIPS' | 'MOVEMENTS' | 'MILEAGE' | 'MEALS' | 'PRODUCTIVITY';
 
+export type ImportBatchStatus =
+  | 'PROCESSANDO'
+  | 'CONCLUIDO'
+  | 'CONCLUIDO_COM_PENDENCIAS'
+  | 'CONCLUIDO_PARCIALMENTE'
+  | 'ERRO';
+
 export interface ImportBatchLog {
   id: string;
   importType: ImportDataType;
+  status?: ImportBatchStatus;
   fileName: string;
   totalRows: number;
   insertedCount: number;
@@ -372,6 +383,7 @@ export interface ImportBatchLog {
   errorCount: number;
   pendingCount?: number;
   warningCount?: number;
+  persistedTripsCount?: number;
   periodLabels?: string[];
   sheetsProcessed?: string[];
   summary: string;
@@ -379,6 +391,7 @@ export interface ImportBatchLog {
   importedBy: string;
   importedByName: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Occurrence {

@@ -267,12 +267,18 @@ test('goals resolution prioritizes period-specific over DEFAULT and evaluates Me
     id: 'trip-prog',
     tripNumber: 'PED-1002',
     status: 'PROGRAMADA',
+    returnDate: undefined,
+    endDate: undefined,
+    factoryDepartureDate: undefined,
   };
   const assumedTrip: Trip = {
     ...sampleTrip,
     id: 'trip-ass',
     tripNumber: 'PED-1003',
     status: 'ASSUMIDA',
+    returnDate: undefined,
+    endDate: undefined,
+    factoryDepartureDate: undefined,
   };
 
   const driverProgress = computeDriverGoalProgressRows(
@@ -346,8 +352,9 @@ test('import center auto-maps headers and protects real-time trips from silent o
   });
 
   assert.equal(preview.protectedRealtimeCount, 1);
-  assert.equal(preview.readyInsertCount, 1);
-  assert.equal(preview.errorCount, 1);
+  assert.equal(preview.readyInsertCount, 2);
+  assert.equal(preview.pendingDriverCount, 1);
+  assert.equal(preview.errorCount, 0);
 });
 
 test('isTripDelayed and computeExecutiveOverview identify active delays and consolidate totals', () => {

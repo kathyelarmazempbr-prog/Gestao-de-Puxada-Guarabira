@@ -303,7 +303,7 @@ test('imported trips without NF/vehicle/scheduling fields are recognized and eva
     id: 'IMP-202611-007',
     tripNumber: 'IMP-202611-007',
     dataOrigin: 'IMPORTACAO',
-    status: 'EM_ROTA', // Non-cancelled trip with valid returnDate counts as concluded
+    status: 'EM_TRANSITO', // Non-cancelled trip with valid returnDate counts as concluded
     vehicleId: '',
     vehiclePlate: '',
     nfSaida: undefined,
