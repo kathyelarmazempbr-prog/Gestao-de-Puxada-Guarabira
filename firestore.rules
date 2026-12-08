@@ -146,8 +146,9 @@ service cloud.firestore {
           'factoryDepartureDate', 'returnDate', 'endDate',
           'startKm', 'startKmRecordedAt', 'startKmRecordedBy', 'startKmRecordedByName',
           'endKm', 'endKmRecordedAt', 'endKmRecordedBy', 'endKmRecordedByName',
-          'kmDriven', 'notes', 'dataOrigin', 'importBatchId', 'correctionHistory',
-          'createdAt', 'updatedAt'
+          'kmDriven', 'notes', 'dataOrigin', 'importBatchId', 'sourceFileName', 'sourceSheetName',
+          'originalRowIndex', 'nfSaida', 'nfChegada', 'isIncomplete', 'importPendingFields', 'importWarnings',
+          'correctionHistory', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.tripNumber is string && data.tripNumber.size() >= 1 && data.tripNumber.size() <= 80 &&
@@ -169,8 +170,8 @@ service cloud.firestore {
         data.factoryCode is string && data.factoryCode.size() >= 1 && data.factoryCode.size() <= 40 &&
         data.factoryName is string && data.factoryName.size() >= 1 && data.factoryName.size() <= 120 &&
         data.factoryUf is string && data.factoryUf.size() == 2 &&
-        isValidId(data.vehicleId) &&
-        data.vehiclePlate is string && data.vehiclePlate.size() >= 5 && data.vehiclePlate.size() <= 16 &&
+        (data.vehicleId == '' || isValidId(data.vehicleId)) &&
+        data.vehiclePlate is string && (data.vehiclePlate.size() == 0 || (data.vehiclePlate.size() >= 5 && data.vehiclePlate.size() <= 16)) &&
         data.status in [
           'PROGRAMADA', 'ASSUMIDA', 'AGUARDANDO_INICIO', 'EM_TRANSITO', 'EM_DESLOCAMENTO_FABRICA',
           'AGUARDANDO_CARREGAMENTO', 'EM_CARREGAMENTO', 'DESCARREGANDO',
@@ -205,6 +206,14 @@ service cloud.firestore {
         (!('notes' in data) || isValidOptionalStr(data.notes, 1000)) &&
         (!('dataOrigin' in data) || data.dataOrigin in ['TEMPO_REAL', 'MANUAL', 'IMPORTACAO']) &&
         (!('importBatchId' in data) || isValidOptionalStr(data.importBatchId, 128)) &&
+        (!('sourceFileName' in data) || isValidOptionalStr(data.sourceFileName, 255)) &&
+        (!('sourceSheetName' in data) || isValidOptionalStr(data.sourceSheetName, 80)) &&
+        (!('originalRowIndex' in data) || (data.originalRowIndex is number && data.originalRowIndex >= 1)) &&
+        (!('nfSaida' in data) || isValidOptionalStr(data.nfSaida, 80)) &&
+        (!('nfChegada' in data) || isValidOptionalStr(data.nfChegada, 80)) &&
+        (!('isIncomplete' in data) || data.isIncomplete is bool) &&
+        (!('importPendingFields' in data) || (data.importPendingFields is list && data.importPendingFields.size() <= 20)) &&
+        (!('importWarnings' in data) || (data.importWarnings is list && data.importWarnings.size() <= 20)) &&
         (!('correctionHistory' in data) || (data.correctionHistory is list && data.correctionHistory.size() <= 100)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -326,8 +335,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'importType', 'fileName', 'totalRows', 'insertedCount',
-          'skippedDuplicateCount', 'updatedCount', 'errorCount', 'summary', 'warnings',
-          'importedBy', 'importedByName', 'createdAt'
+          'skippedDuplicateCount', 'updatedCount', 'errorCount',
+          'pendingCount', 'warningCount', 'periodLabels', 'sheetsProcessed',
+          'summary', 'warnings', 'importedBy', 'importedByName', 'createdAt'
         ]) &&
         isValidId(data.id) &&
         data.importType in ['TRIPS', 'MOVEMENTS', 'MILEAGE', 'MEALS', 'PRODUCTIVITY'] &&
@@ -337,6 +347,10 @@ service cloud.firestore {
         data.skippedDuplicateCount is number && data.skippedDuplicateCount >= 0 &&
         data.updatedCount is number && data.updatedCount >= 0 &&
         data.errorCount is number && data.errorCount >= 0 &&
+        (!('pendingCount' in data) || (data.pendingCount is number && data.pendingCount >= 0)) &&
+        (!('warningCount' in data) || (data.warningCount is number && data.warningCount >= 0)) &&
+        (!('periodLabels' in data) || (data.periodLabels is list && data.periodLabels.size() <= 36)) &&
+        (!('sheetsProcessed' in data) || (data.sheetsProcessed is list && data.sheetsProcessed.size() <= 36)) &&
         data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600 &&
         (!('warnings' in data) || (data.warnings is list && data.warnings.size() <= 200)) &&
         isValidId(data.importedBy) &&

@@ -170,16 +170,21 @@ export function SchedulingPage({
   const [confirmCancelTripId, setConfirmCancelTripId] = useState<string | null>(null);
   const [confirmDeleteTimeOffId, setConfirmDeleteTimeOffId] = useState<string | null>(null);
 
+  const operationalTrips = useMemo(
+    () => trips.filter((t) => t.dataOrigin !== 'IMPORTACAO'),
+    [trips]
+  );
+
   // Summary metrics
   const summary = useMemo(() => {
-    const scheduledCount = trips.filter((t) => t.status === 'PROGRAMADA').length;
-    const assumedCount = trips.filter((t) => t.status === 'ASSUMIDA').length;
+    const scheduledCount = operationalTrips.filter((t) => t.status === 'PROGRAMADA').length;
+    const assumedCount = operationalTrips.filter((t) => t.status === 'ASSUMIDA').length;
     const activeTimeOffsCount = timeOffs.filter(isTimeOffActive).length;
-    const adjustmentRequestsCount = trips.filter(
+    const adjustmentRequestsCount = operationalTrips.filter(
       (t) => !isTripTerminal(t) && Boolean(t.adjustmentRequestedAt)
     ).length;
     return { scheduledCount, assumedCount, activeTimeOffsCount, adjustmentRequestsCount };
-  }, [trips, timeOffs]);
+  }, [operationalTrips, timeOffs]);
 
   // Live conflict check (instant local + authoritative server confirmation)
   const localConflictReport = useMemo(() => {
@@ -193,7 +198,7 @@ export function SchedulingPage({
       scheduledDate: schDate,
       scheduledTime: schStartTime || undefined,
       overrideTimeOff: schOverrideTimeOff,
-      trips,
+      trips: operationalTrips,
       timeOffs,
       allowSimultaneousDriverTrips,
     });
@@ -205,7 +210,7 @@ export function SchedulingPage({
     schDate,
     schStartTime,
     schOverrideTimeOff,
-    trips,
+    operationalTrips,
     timeOffs,
     allowSimultaneousDriverTrips,
   ]);
@@ -249,15 +254,15 @@ export function SchedulingPage({
       date: toDate,
       endDate: toEndDate || undefined,
       status: toStatus,
-      trips,
+      trips: operationalTrips,
     });
-  }, [timeOffModalOpen, toDriverId, toDate, toEndDate, toStatus, trips]);
+  }, [timeOffModalOpen, toDriverId, toDate, toEndDate, toStatus, operationalTrips]);
 
   // Weekly agenda computation
   const weekStart = useMemo(() => getWeekStartMonday(weekRefDate), [weekRefDate]);
   const weeklyDays = useMemo(
-    () => buildWeeklyAgenda(trips, timeOffs, weekStart),
-    [trips, timeOffs, weekStart]
+    () => buildWeeklyAgenda(operationalTrips, timeOffs, weekStart),
+    [operationalTrips, timeOffs, weekStart]
   );
 
   // Monthly calendar cells (Monday-aligned)
@@ -280,7 +285,7 @@ export function SchedulingPage({
       const dt = new Date(gridStart);
       dt.setDate(gridStart.getDate() + i);
       const dateKey = toDateKey(dt);
-      const dayTrips = trips.filter(
+      const dayTrips = operationalTrips.filter(
         (t) => t.status !== 'CANCELADA' && getTripScheduledDateKey(t) === dateKey
       );
       const dayTimeOffs = timeOffs.filter((tf) => isDateInTimeOff(dateKey, tf));
@@ -293,14 +298,14 @@ export function SchedulingPage({
       });
     }
     return cells;
-  }, [monthCursor, trips, timeOffs]);
+  }, [monthCursor, operationalTrips, timeOffs]);
 
   const selectedMonthDayTrips = useMemo(
     () =>
-      trips
+      operationalTrips
         .filter((t) => getTripScheduledDateKey(t) === selectedMonthDayKey)
         .sort((a, b) => getTripScheduledTime(a).localeCompare(getTripScheduledTime(b))),
-    [trips, selectedMonthDayKey]
+    [operationalTrips, selectedMonthDayKey]
   );
 
   const selectedMonthDayTimeOffs = useMemo(
@@ -311,7 +316,7 @@ export function SchedulingPage({
   // List filter computation
   const filteredScheduleTrips = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return trips
+    return operationalTrips
       .filter((t) => {
         if (listFilter === 'PENDING') {
           if (t.status !== 'PROGRAMADA' && t.status !== 'ASSUMIDA') return false;
@@ -344,7 +349,7 @@ export function SchedulingPage({
         const kb = `${getTripScheduledDateKey(b)} ${getTripScheduledTime(b) || '99:99'}`;
         return ka.localeCompare(kb);
       });
-  }, [trips, listFilter, driverFilterId, factoryFilterId, search]);
+  }, [operationalTrips, listFilter, driverFilterId, factoryFilterId, search]);
 
   const filteredTimeOffs = useMemo(() => {
     const q = search.trim().toLowerCase();

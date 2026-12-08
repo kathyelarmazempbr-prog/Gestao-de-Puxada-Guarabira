@@ -69,25 +69,16 @@ interface MenuItem {
 }
 
 const MENU_ITEMS: MenuItem[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'live-operations', label: 'Operações Ao Vivo', icon: Radio },
-  { id: 'scheduling', label: 'Programação Operacional', icon: CalendarClock, requiresWrite: true },
-  { id: 'performance-center', label: 'Central de Desempenho', icon: BarChart3 },
-  { id: 'register-trip', label: 'Registrar Viagem', icon: PlusCircle, requiresWrite: true },
+  { id: 'dashboard', label: 'Geral', icon: LayoutDashboard },
+  { id: 'scheduling', label: 'Programação', icon: CalendarClock, requiresWrite: true },
+  { id: 'performance-center', label: 'Indicadores', icon: BarChart3 },
   { id: 'trips', label: 'Histórico de Viagens', icon: ClipboardList },
-  { id: 'mileage', label: 'Quilometragem', icon: Gauge },
   { id: 'meals', label: 'Refeições', icon: Utensils },
-  { id: 'goals', label: 'Metas', icon: Target },
-  { id: 'import-center', label: 'Importação', icon: Upload, requiresWrite: true },
-  { id: 'driver-performance', label: 'Desempenho dos Motoristas', icon: BarChart3 },
-  { id: 'factory-analysis', label: 'Análise de Fábricas', icon: Building2 },
-  { id: 'vehicle-analysis', label: 'Análise de Veículos', icon: Truck },
-  { id: 'drivers', label: 'Motoristas', icon: Users },
-  { id: 'factories', label: 'Fábricas', icon: Building2 },
-  { id: 'vehicles', label: 'Veículos', icon: UserCheck },
-  { id: 'occurrences', label: 'Ocorrências', icon: AlertTriangle },
-  { id: 'reports', label: 'Relatórios', icon: FileSpreadsheet },
-  { id: 'settings', label: 'Configurações', icon: Settings },
+  { id: 'drivers', label: 'Motorista', icon: Users },
+  { id: 'vehicles', label: 'Veículo', icon: Truck },
+  { id: 'factories', label: 'Fábrica', icon: Building2 },
+  { id: 'occurrences', label: 'Ocorrência', icon: AlertTriangle },
+  { id: 'settings', label: 'Configuração', icon: Settings },
 ];
 
 function getUserInitials(name: string): string {
@@ -123,6 +114,7 @@ export default function App() {
   const [selectedFactoryId, setSelectedFactoryId] = useState<string | null>(null);
   const [preselectedOccTrip, setPreselectedOccTrip] = useState<Trip | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -660,6 +652,8 @@ export default function App() {
                   vehicles={data.vehicles}
                   settings={data.settings}
                   isAdmin={isAdmin}
+                  periodFilter={periodFilter}
+                  onPeriodFilterChange={setPeriodFilter}
                   onSettingsUpdated={refreshData}
                 />
               )}
@@ -690,7 +684,34 @@ export default function App() {
                     showToast('Viagem excluída. Indicadores recalculados.');
                     refreshData();
                   }}
+                  onOpenImport={isAdmin ? () => setImportModalOpen(true) : undefined}
+                  onShowAllPeriods={() => setPeriodFilter({ preset: 'all' })}
                 />
+              )}
+
+              {importModalOpen && isAdmin && (
+                <div className="fixed inset-0 z-50 bg-[#020612]/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+                  <div className="surface-card rounded-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 relative border border-cyan-500/30 shadow-2xl">
+                    <div className="flex items-center justify-between mb-4">
+                      <h2 className="text-base font-bold text-white">Importação de Planilhas (Excel / CSV) — Apenas Administrador</h2>
+                      <button
+                        type="button"
+                        onClick={() => setImportModalOpen(false)}
+                        aria-label="Fechar central de importação"
+                        className="text-slate-400 hover:text-white cursor-pointer p-1 rounded-lg bg-white/5"
+                      >
+                        <X className="h-5 w-5" />
+                      </button>
+                    </div>
+                    <ImportCenterPage
+                      importBatches={data?.importBatches ?? []}
+                      userRole={user.role}
+                      onRefreshData={async () => {
+                        await refreshData();
+                      }}
+                    />
+                  </div>
+                </div>
               )}
 
               {activePage === 'mileage' && (
@@ -728,7 +749,7 @@ export default function App() {
                 />
               )}
 
-              {activePage === 'import-center' && canCreateOrEditTrip && (
+              {activePage === 'import-center' && isAdmin && (
                 <ImportCenterPage
                   importBatches={data.importBatches ?? []}
                   userRole={user.role}
@@ -837,6 +858,7 @@ export default function App() {
                   drivers={data.drivers}
                   auditLogs={data.auditLogs}
                   onChanged={refreshData}
+                  onOpenImport={isAdmin ? () => setImportModalOpen(true) : undefined}
                 />
               )}
             </motion.div>

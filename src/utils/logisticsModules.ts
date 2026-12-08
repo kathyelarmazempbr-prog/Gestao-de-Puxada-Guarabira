@@ -13,6 +13,7 @@ import type {
   PeriodFilter,
   Trip,
   TripStatus,
+  UserAccount,
   Vehicle,
 } from '../types.ts';
 import {
@@ -26,6 +27,11 @@ import {
   parseDateSafe,
 } from './analytics.ts';
 import { aggregateKpi, getDefinitionByCode } from './kpiEngine.ts';
+import {
+  formatImportedPeriodsList,
+  parseImportDateTime,
+} from './importParser.ts';
+import type { ParsedInputsMetadata } from './importParser.ts';
 import { resolveTripSchedule } from './scheduling.ts';
 
 export const DATA_ORIGIN_META: Record<
@@ -832,18 +838,22 @@ export interface ImportFieldSpec {
 
 export const IMPORT_FIELD_SPECS: Record<ImportDataType, ImportFieldSpec[]> = {
   TRIPS: [
-    { key: 'orderNumber', label: 'Nº Pedido / Viagem', required: true, aliases: ['pedido', 'numero do pedido', 'n pedido', 'viagem', 'tripnumber', 'id viagem', 'ordem'] },
-    { key: 'driverRef', label: 'Motorista (Matrícula ou Nome)', required: true, aliases: ['motorista', 'matricula', 'codigo motorista', 'condutor', 'driver'] },
-    { key: 'factoryRef', label: 'Fábrica (Código ou Nome)', required: true, aliases: ['fabrica', 'destino', 'unidade', 'factory', 'codigo fabrica'] },
-    { key: 'vehicleRef', label: 'Veículo (Placa)', required: true, aliases: ['placa', 'veiculo', 'caminhao', 'vehicle', 'plate'] },
-    { key: 'departureDate', label: 'Data do Agendamento / Saída', required: true, aliases: ['data do agendamento', 'data agendamento', 'agendamento', 'data', 'data saida', 'data puxada', 'puxada', 'saida', 'departuredate'] },
-    { key: 'status', label: 'Status (opcional)', required: false, aliases: ['status', 'situacao'] },
-    { key: 'arrivalDate', label: 'Chegada Fábrica', required: false, aliases: ['chegada fabrica', 'chegada', 'arrivaldate'] },
-    { key: 'factoryDepartureDate', label: 'Saída Fábrica', required: false, aliases: ['saida fabrica', 'factorydeparturedate'] },
-    { key: 'returnDate', label: 'Retorno Revenda', required: false, aliases: ['retorno', 'chegada revenda', 'returndate', 'fim'] },
-    { key: 'startKm', label: 'KM Inicial', required: false, aliases: ['km inicial', 'hodometro inicial', 'startkm'] },
-    { key: 'endKm', label: 'KM Final', required: false, aliases: ['km final', 'hodometro final', 'endkm'] },
-    { key: 'kmDriven', label: 'KM Rodado', required: false, aliases: ['km', 'km rodado', 'quilometragem', 'kmdriven'] },
+    { key: 'orderNumber', label: 'Nº Pedido / Viagem', required: false, aliases: ['pedido', 'numero do pedido', 'n pedido', 'viagem', 'tripnumber', 'id viagem', 'ordem'] },
+    { key: 'driverCode', label: 'COD Motorista', required: false, aliases: ['cod motorista', 'cod_motorista', 'matricula', 'codigo motorista'] },
+    { key: 'driverRef', label: 'Motorista (Nome)', required: false, aliases: ['motorista', 'condutor', 'driver'] },
+    { key: 'factoryCode', label: 'COD Fábrica', required: false, aliases: ['cod fabrica', 'cod_fabrica', 'codigo fabrica', 'fabrica cod'] },
+    { key: 'factoryRef', label: 'Fábrica (Nome)', required: false, aliases: ['fabrica', 'destino', 'unidade', 'factory'] },
+    { key: 'vehicleRef', label: 'Carreta / Placa', required: false, aliases: ['carreta', 'placa', 'veiculo', 'caminhao', 'vehicle', 'plate'] },
+    { key: 'nfSaida', label: 'NF Saída', required: false, aliases: ['nf saida', 'nf_saida', 'nota fiscal saida'] },
+    { key: 'departureDate', label: 'Data de Puxada', required: false, aliases: ['data de puxada', 'data do agendamento', 'data agendamento', 'agendamento', 'data', 'data saida', 'puxada', 'saida', 'departuredate'] },
+    { key: 'startKm', label: 'KM Saída', required: false, aliases: ['km saida', 'km inicial', 'hodometro inicial', 'startkm'] },
+    { key: 'saidaRevenda', label: 'Saída Revenda', required: false, aliases: ['saida revenda', 'saida_revenda'] },
+    { key: 'arrivalDate', label: 'Chegada Fábrica', required: false, aliases: ['chegada fabrica', 'chegada_fabrica', 'chegada'] },
+    { key: 'unloadingStartDate', label: 'Entrada Carregamento', required: false, aliases: ['entrada carregamento', 'entrada_carregamento', 'inicio carregamento'] },
+    { key: 'factoryDepartureDate', label: 'Saída Fábrica', required: false, aliases: ['saida fabrica', 'saida_fabrica'] },
+    { key: 'returnDate', label: 'Chegada Revenda', required: false, aliases: ['chegada revenda', 'chegada_revenda', 'retorno', 'fim'] },
+    { key: 'nfChegada', label: 'NF de Chegada', required: false, aliases: ['nf de chegada', 'nf_de_chegada', 'nota fiscal chegada'] },
+    { key: 'endKm', label: 'KM Chegada', required: false, aliases: ['km chegada', 'km final', 'hodometro final', 'endkm'] },
     { key: 'notes', label: 'Observações', required: false, aliases: ['observacao', 'observacoes', 'obs', 'notes'] },
   ],
   MOVEMENTS: [
@@ -902,7 +912,21 @@ export function autoMapColumns(headers: string[], importType: ImportDataType): R
       if (usedHeaders.has(h)) return false;
       const norm = normalizeHeaderToken(h);
       if (!norm) return false;
-      return spec.aliases.some((alias) => norm === alias || norm.includes(alias));
+      return spec.aliases.some((alias) => norm === alias);
+    });
+    if (match) {
+      mapping[spec.key] = match;
+      usedHeaders.add(match);
+    }
+  }
+
+  for (const spec of specs) {
+    if (mapping[spec.key]) continue;
+    const match = headers.find((h) => {
+      if (usedHeaders.has(h)) return false;
+      const norm = normalizeHeaderToken(h);
+      if (!norm) return false;
+      return spec.aliases.some((alias) => alias.length >= 6 && norm.includes(alias));
     });
     if (match) {
       mapping[spec.key] = match;
@@ -927,37 +951,8 @@ export function parseBrNumber(raw: unknown): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
-export function normalizeImportDate(raw: unknown): string | null {
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    return raw.toISOString();
-  }
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 25000 && raw < 70000) {
-    // Excel serial date
-    const utcDays = Math.floor(raw - 25569);
-    const ms = utcDays * 86_400_000 + Math.round((raw - Math.floor(raw)) * 86_400_000);
-    const dt = new Date(ms);
-    return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
-  }
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  // DD/MM/YYYY [HH:mm[:ss]]
-  const brMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
-  if (brMatch) {
-    const [, dd, mm, yyyy, hh, min, sec] = brMatch;
-    if (hh && min) {
-      return `${yyyy}-${mm}-${dd}T${hh}:${min}:${sec ?? '00'}`;
-    }
-    return `${yyyy}-${mm}-${dd}`;
-  }
-
-  // ISO / YYYY-MM-DD
-  const parsed = parseDateSafe(trimmed);
-  if (parsed) {
-    return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : parsed.toISOString();
-  }
-  return null;
+export function normalizeImportDate(raw: unknown, fallbackDateKey?: string | null): string | null {
+  return parseImportDateTime(raw, fallbackDateKey).iso;
 }
 
 export function normalizeMealType(raw: unknown): MealType {
@@ -970,30 +965,161 @@ export function normalizeMealType(raw: unknown): MealType {
   return 'OUTROS';
 }
 
-export function findDriverMatch(ref: string, drivers: Driver[]): Driver | undefined {
-  const token = normalizeHeaderToken(ref);
-  if (!token) return undefined;
-  return (
-    drivers.find((d) => normalizeHeaderToken(d.code) === token) ??
-    drivers.find((d) => normalizeHeaderToken(d.name) === token) ??
-    drivers.find((d) => normalizeHeaderToken(d.name).includes(token))
-  );
+function normalizeOfficialCode(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
 }
 
-export function findFactoryMatch(ref: string, factories: Factory[]): Factory | undefined {
-  const token = normalizeHeaderToken(ref);
-  if (!token) return undefined;
-  return (
-    factories.find((f) => normalizeHeaderToken(f.code) === token) ??
-    factories.find((f) => normalizeHeaderToken(f.name) === token) ??
-    factories.find((f) => normalizeHeaderToken(f.name).includes(token))
+function isPureNumericCode(code: string): boolean {
+  return /^\d+$/.test(code);
+}
+
+function matchByOfficialCode<T>(
+  rawCode: string,
+  items: T[],
+  getCodes: (item: T) => string[]
+): T | undefined {
+  const exactTrim = rawCode.trim().toUpperCase();
+  const exactClean = normalizeOfficialCode(rawCode);
+  if (!exactTrim && !exactClean) return undefined;
+
+  // 1. Exact string or alphanumeric normalized match (preserves leading zeros and prefixes like G1073)
+  const exactMatch = items.find((item) =>
+    getCodes(item).some((candidate) => {
+      const cTrim = candidate.trim().toUpperCase();
+      const cClean = normalizeOfficialCode(candidate);
+      return (exactTrim && cTrim === exactTrim) || (exactClean && cClean === exactClean);
+    })
   );
+  if (exactMatch) return exactMatch;
+
+  // 2. Unambiguous numeric zero-equivalence ONLY when both input and candidate are pure digits
+  if (exactClean && isPureNumericCode(exactClean)) {
+    const inputNum = String(Number(exactClean));
+    const numericMatches = items.filter((item) =>
+      getCodes(item).some((candidate) => {
+        const cClean = normalizeOfficialCode(candidate);
+        return Boolean(cClean) && isPureNumericCode(cClean) && String(Number(cClean)) === inputNum;
+      })
+    );
+    if (numericMatches.length === 1) {
+      return numericMatches[0];
+    }
+  }
+
+  return undefined;
+}
+
+function areNamesNoticeablyDifferent(spreadsheetName: string, officialName: string): boolean {
+  const a = normalizeHeaderToken(spreadsheetName);
+  const b = normalizeHeaderToken(officialName);
+  if (!a || !b || a === b) return false;
+  if (b.includes(a) || a.includes(b)) return false;
+  return true;
+}
+
+export function findDriverMatch(
+  ref: string,
+  drivers: Driver[],
+  codeRef?: string,
+  _auxInputs?: ParsedInputsMetadata,
+  users?: UserAccount[],
+  allowNameFallbackWhenNoCode = true
+): Driver | undefined {
+  const cleanCode = (codeRef ?? '').trim();
+  const cleanRef = ref.trim();
+
+  const resolveByCode = (candidateCode: string): Driver | undefined => {
+    const direct = matchByOfficialCode(candidateCode, drivers, (d) => [d.code, d.id]);
+    if (direct) return direct;
+
+    if (users && users.length > 0) {
+      const matchedUser = matchByOfficialCode(candidateCode, users, (u) =>
+        [u.driverCode || '', u.matricula || ''].filter(Boolean)
+      );
+      if (matchedUser?.driverId) {
+        const linked = drivers.find((d) => d.id === matchedUser.driverId);
+        if (linked) return linked;
+      }
+      if (matchedUser?.driverCode) {
+        const byUserCode = matchByOfficialCode(matchedUser.driverCode, drivers, (d) => [d.code]);
+        if (byUserCode) return byUserCode;
+      }
+    }
+    return undefined;
+  };
+
+  // Primary rule: if COD MOTORISTA is supplied, match ONLY by official code/matrícula (no name fallback).
+  if (cleanCode) {
+    return resolveByCode(cleanCode);
+  }
+
+  if (!cleanRef) return undefined;
+
+  // Single-column flows (e.g. MEALS / PRODUCTIVITY) may supply either a code or exact unique full name.
+  const byRefAsCode = resolveByCode(cleanRef);
+  if (byRefAsCode) return byRefAsCode;
+
+  if (allowNameFallbackWhenNoCode) {
+    const refToken = normalizeHeaderToken(cleanRef);
+    if (refToken) {
+      const exactNameMatches = drivers.filter((d) => normalizeHeaderToken(d.name) === refToken);
+      if (exactNameMatches.length === 1) {
+        return exactNameMatches[0];
+      }
+    }
+  }
+
+  return undefined;
+}
+
+export function findFactoryMatch(
+  ref: string,
+  factories: Factory[],
+  codeRef?: string,
+  _auxInputs?: ParsedInputsMetadata,
+  allowNameFallbackWhenNoCode = true
+): Factory | undefined {
+  const cleanCode = (codeRef ?? '').trim();
+  const cleanRef = ref.trim();
+
+  // Primary rule: if COD FÁBRICA is supplied, match ONLY by official code/id (no name fallback).
+  if (cleanCode) {
+    return matchByOfficialCode(cleanCode, factories, (f) => [f.code, f.id]);
+  }
+
+  if (!cleanRef) return undefined;
+
+  const byRefAsCode = matchByOfficialCode(cleanRef, factories, (f) => [f.code, f.id]);
+  if (byRefAsCode) return byRefAsCode;
+
+  if (allowNameFallbackWhenNoCode) {
+    const refToken = normalizeHeaderToken(cleanRef);
+    if (refToken) {
+      const exactNameMatches = factories.filter((f) => normalizeHeaderToken(f.name) === refToken);
+      if (exactNameMatches.length === 1) {
+        return exactNameMatches[0];
+      }
+    }
+  }
+
+  return undefined;
 }
 
 export function findVehicleMatch(ref: string, vehicles: Vehicle[]): Vehicle | undefined {
+  const trimmedUpper = ref.trim().toUpperCase();
   const plateClean = ref.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
   if (!plateClean) return undefined;
-  return vehicles.find((v) => v.plate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === plateClean);
+
+  return vehicles.find(
+    (v) =>
+      v.plate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === plateClean ||
+      v.id.trim().toUpperCase() === trimmedUpper
+  );
 }
 
 export type ImportRowActionStatus =
@@ -1003,11 +1129,35 @@ export type ImportRowActionStatus =
   | 'PROTECTED_REALTIME'
   | 'ERROR';
 
+export interface ImportDiagnosticIssue {
+  fileName: string;
+  sheetName: string;
+  rowNumber: number;
+  column: string;
+  rawValue: string;
+  reason: string;
+  suggestion: string;
+  severity: 'ERRO_CRITICO' | 'PENDENCIA' | 'ADVERTENCIA';
+}
+
 export interface ImportRowPreview {
   rowIndex: number;
+  originalRowIndex: number;
+  sourceFileName: string;
+  sourceSheetName: string;
   status: ImportRowActionStatus;
   message: string;
   mappedValues: Record<string, string>;
+  isIncomplete: boolean;
+  pendingFields: string[];
+  warnings: string[];
+  willAutoRegister: string[];
+  matchedDriver?: { id: string; code: string; name: string };
+  matchedFactory?: { id: string; code: string; name: string; uf: string };
+  matchedVehicle?: { id: string; plate: string };
+  vehiclePendingAssociation?: boolean;
+  rejectionReason?: string;
+  issues: ImportDiagnosticIssue[];
 }
 
 export interface ImportPreviewReport {
@@ -1015,10 +1165,41 @@ export interface ImportPreviewReport {
   totalRows: number;
   readyInsertCount: number;
   readyUpdateCount: number;
+  pendingAlertCount: number;
+  pendingVehicleCount: number;
+  warningCount: number;
   duplicateCount: number;
   protectedRealtimeCount: number;
   errorCount: number;
+  linkedDriversCount: number;
+  linkedFactoriesCount: number;
+  linkedVehiclesCount: number;
+  detectedPeriods: string[];
+  issues: ImportDiagnosticIssue[];
   rows: ImportRowPreview[];
+}
+
+export function buildImportTripFingerprint(params: {
+  driverCode?: string;
+  driverName?: string;
+  factoryCode?: string;
+  factoryName?: string;
+  vehiclePlate?: string;
+  puxadaDate?: string;
+  departureDate?: string;
+  startKm?: number;
+  endKm?: number;
+  nfSaida?: string;
+}): string {
+  const drv = normalizeHeaderToken(params.driverCode || params.driverName || '');
+  const fac = normalizeHeaderToken(params.factoryCode || params.factoryName || '');
+  const plate = (params.vehiclePlate || 'PENDENTE').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'PENDENTE';
+  const puxada = (params.puxadaDate || params.departureDate || '').slice(0, 10);
+  const dep = (params.departureDate || '').slice(0, 16);
+  const skm = params.startKm !== undefined ? String(Math.round(params.startKm)) : '';
+  const ekm = params.endKm !== undefined ? String(Math.round(params.endKm)) : '';
+  const nf = normalizeHeaderToken(params.nfSaida || '');
+  return `TRIPFP|${drv}|${fac}|${plate}|${puxada}|${dep}|${skm}|${ekm}|${nf}`;
 }
 
 export function validateAndPreviewImportRows(params: {
@@ -1028,10 +1209,12 @@ export function validateAndPreviewImportRows(params: {
   drivers: Driver[];
   factories: Factory[];
   vehicles: Vehicle[];
+  users?: UserAccount[];
   trips: Trip[];
   mileageLogs: MileageRecord[];
   mealExpenses: MealRecord[];
   allowOverwriteRealtime?: boolean;
+  auxInputs?: ParsedInputsMetadata;
 }): ImportPreviewReport {
   const {
     importType,
@@ -1040,94 +1223,521 @@ export function validateAndPreviewImportRows(params: {
     drivers,
     factories,
     vehicles,
+    users = [],
     trips,
     mileageLogs,
     mealExpenses,
     allowOverwriteRealtime = false,
+    auxInputs,
   } = params;
 
   const previewRows: ImportRowPreview[] = [];
+  const allIssues: ImportDiagnosticIssue[] = [];
+  const detectedIsoDates: string[] = [];
   const seenKeysInBatch = new Set<string>();
+  const linkedDriverIds = new Set<string>();
+  const linkedFactoryIds = new Set<string>();
+  const linkedVehicleIds = new Set<string>();
+
+  const existingTripFingerprints = new Set<string>(
+    trips.map((t) =>
+      buildImportTripFingerprint({
+        driverCode: t.driverCode,
+        driverName: t.driverName,
+        factoryCode: t.factoryCode,
+        factoryName: t.factoryName,
+        vehiclePlate: t.vehiclePlate,
+        puxadaDate: t.puxadaDate,
+        departureDate: t.departureDate,
+        startKm: t.startKm,
+        endKm: t.endKm,
+        nfSaida: t.nfSaida,
+      })
+    )
+  );
 
   let readyInsertCount = 0;
   let readyUpdateCount = 0;
+  let pendingAlertCount = 0;
+  let pendingVehicleCount = 0;
+  let warningCount = 0;
   let duplicateCount = 0;
   let protectedRealtimeCount = 0;
   let errorCount = 0;
 
   rawRows.forEach((rawRow, idx) => {
+    const sourceFileName = String(rawRow.__sourceFileName ?? 'planilha.xlsx');
+    const sourceSheetName = String(rawRow.__sourceSheetName ?? 'DADOS');
+    const originalRowIndex = Number(rawRow.__originalRowIndex ?? idx + 1);
+
     const mappedValues: Record<string, string> = {};
+    const rawMappedValues: Record<string, unknown> = {};
     for (const spec of IMPORT_FIELD_SPECS[importType]) {
       const colName = mapping[spec.key];
       const val = colName ? rawRow[colName] : undefined;
+      rawMappedValues[spec.key] = val;
       mappedValues[spec.key] = val !== undefined && val !== null ? String(val).trim() : '';
     }
 
-    const pushRow = (status: ImportRowActionStatus, message: string) => {
-      if (status === 'READY_INSERT') readyInsertCount += 1;
-      else if (status === 'READY_UPDATE') readyUpdateCount += 1;
-      else if (status === 'SKIP_DUPLICATE') duplicateCount += 1;
-      else if (status === 'PROTECTED_REALTIME') protectedRealtimeCount += 1;
-      else errorCount += 1;
-      previewRows.push({ rowIndex: idx + 1, status, message, mappedValues });
+    const rowPendingFields: string[] = [];
+    const rowWarnings: string[] = [];
+    const rowIssues: ImportDiagnosticIssue[] = [];
+
+    const addIssue = (
+      severity: ImportDiagnosticIssue['severity'],
+      column: string,
+      rawValue: string,
+      reason: string,
+      suggestion: string
+    ) => {
+      const issue: ImportDiagnosticIssue = {
+        fileName: sourceFileName,
+        sheetName: sourceSheetName,
+        rowNumber: originalRowIndex,
+        column,
+        rawValue,
+        reason,
+        suggestion,
+        severity,
+      };
+      rowIssues.push(issue);
+      allIssues.push(issue);
+    };
+
+    const pushRow = (
+      status: ImportRowActionStatus,
+      message: string,
+      extra?: Partial<
+        Pick<
+          ImportRowPreview,
+          | 'matchedDriver'
+          | 'matchedFactory'
+          | 'matchedVehicle'
+          | 'vehiclePendingAssociation'
+          | 'rejectionReason'
+        >
+      >
+    ) => {
+      const isIncomplete = rowPendingFields.length > 0 || rowWarnings.length > 0;
+      if (status === 'READY_INSERT' || status === 'READY_UPDATE') {
+        if (status === 'READY_INSERT') readyInsertCount += 1;
+        else readyUpdateCount += 1;
+        if (rowPendingFields.length > 0) pendingAlertCount += 1;
+        if (extra?.vehiclePendingAssociation) pendingVehicleCount += 1;
+        if (rowWarnings.length > 0) warningCount += 1;
+        if (extra?.matchedDriver) linkedDriverIds.add(extra.matchedDriver.id);
+        if (extra?.matchedFactory) linkedFactoryIds.add(extra.matchedFactory.id);
+        if (extra?.matchedVehicle) linkedVehicleIds.add(extra.matchedVehicle.id);
+      } else if (status === 'SKIP_DUPLICATE') {
+        duplicateCount += 1;
+      } else if (status === 'PROTECTED_REALTIME') {
+        protectedRealtimeCount += 1;
+      } else {
+        errorCount += 1;
+      }
+
+      previewRows.push({
+        rowIndex: idx + 1,
+        originalRowIndex,
+        sourceFileName,
+        sourceSheetName,
+        status,
+        message,
+        mappedValues,
+        isIncomplete,
+        pendingFields: rowPendingFields,
+        warnings: rowWarnings,
+        willAutoRegister: [],
+        issues: rowIssues,
+        ...extra,
+      });
     };
 
     if (importType === 'TRIPS') {
-      const orderNum = mappedValues.orderNumber;
-      const drv = findDriverMatch(mappedValues.driverRef, drivers);
-      const fac = findFactoryMatch(mappedValues.factoryRef, factories);
-      const veh = findVehicleMatch(mappedValues.vehicleRef, vehicles);
-      const depDate = normalizeImportDate(mappedValues.departureDate);
-
-      if (!orderNum) return pushRow('ERROR', 'Número do pedido/viagem obrigatório.');
-      if (!drv) return pushRow('ERROR', `Motorista "${mappedValues.driverRef}" não encontrado.`);
-      if (!fac) return pushRow('ERROR', `Fábrica "${mappedValues.factoryRef}" não encontrada.`);
-      if (!veh) return pushRow('ERROR', `Placa "${mappedValues.vehicleRef}" não encontrada.`);
-      if (!depDate) return pushRow('ERROR', `Data de saída inválida: "${mappedValues.departureDate}".`);
-
-      const batchKey = `TRIP:${orderNum.toUpperCase()}`;
-      if (seenKeysInBatch.has(batchKey)) {
-        return pushRow('SKIP_DUPLICATE', `Pedido ${orderNum} duplicado dentro da própria planilha.`);
+      const hasAnyMappedContent = Object.values(mappedValues).some((v) => v.length > 0);
+      if (!hasAnyMappedContent) {
+        return;
       }
-      seenKeysInBatch.add(batchKey);
 
-      const existingTrip = trips.find(
-        (t) =>
-          t.tripNumber.toUpperCase() === orderNum.toUpperCase() ||
-          (t.orderNumbers ?? []).some((o) => o.toUpperCase() === orderNum.toUpperCase())
-      );
-      if (existingTrip) {
-        if (existingTrip.dataOrigin === 'TEMPO_REAL' || (existingTrip.events?.length ?? 0) > 0) {
-          if (!allowOverwriteRealtime) {
+      const puxadaRes = parseImportDateTime(rawMappedValues.departureDate);
+      const baseDateKey = puxadaRes.dateKey;
+      const saidaRevendaRes = parseImportDateTime(rawMappedValues.saidaRevenda, baseDateKey);
+      const arrivalRes = parseImportDateTime(rawMappedValues.arrivalDate, baseDateKey);
+      const loadingRes = parseImportDateTime(rawMappedValues.unloadingStartDate, baseDateKey);
+      const factoryDepRes = parseImportDateTime(rawMappedValues.factoryDepartureDate, baseDateKey);
+      const returnRes = parseImportDateTime(rawMappedValues.returnDate, baseDateKey);
+
+      const effectiveDepartureIso = saidaRevendaRes.iso || puxadaRes.iso;
+      const effectiveBaseDateKey =
+        baseDateKey ||
+        saidaRevendaRes.dateKey ||
+        arrivalRes.dateKey ||
+        loadingRes.dateKey ||
+        factoryDepRes.dateKey ||
+        returnRes.dateKey;
+
+      if (effectiveBaseDateKey) {
+        detectedIsoDates.push(effectiveBaseDateKey);
+      }
+
+      const rejectionReasons: string[] = [];
+
+      // 1. Official Driver Matching (strict by COD MOTORISTA when column is mapped or value supplied)
+      const drvCode = mappedValues.driverCode;
+      const drvNameRaw = mappedValues.driverRef;
+      const hasDriverCodeCol = Boolean(mapping.driverCode);
+      const matchedDrv = hasDriverCodeCol
+        ? drvCode
+          ? findDriverMatch(drvNameRaw, drivers, drvCode, auxInputs, users, false)
+          : undefined
+        : findDriverMatch(drvNameRaw, drivers, undefined, auxInputs, users, true);
+
+      if (!matchedDrv) {
+        const reason = hasDriverCodeCol && !drvCode
+          ? 'Código do motorista (COD MOTORISTA) não informado na linha.'
+          : drvCode
+          ? `Motorista código "${drvCode}" não encontrado no cadastro oficial do Firebase.`
+          : `Motorista "${drvNameRaw || '(vazio)'}" não encontrado no cadastro oficial do Firebase.`;
+        rejectionReasons.push(reason);
+        addIssue(
+          'ERRO_CRITICO',
+          mapping.driverCode || mapping.driverRef || 'COD MOTORISTA',
+          drvCode || drvNameRaw,
+          reason,
+          'Cadastre o motorista ou corrija o COD MOTORISTA para corresponder a uma matrícula oficial existente no Firebase.'
+        );
+      } else if (drvNameRaw && areNamesNoticeablyDifferent(drvNameRaw, matchedDrv.name)) {
+        const msg = `Conferência: nome na planilha ("${drvNameRaw}") difere do cadastro oficial ("${matchedDrv.name}") para código ${matchedDrv.code}.`;
+        rowWarnings.push(msg);
+        addIssue(
+          'ADVERTENCIA',
+          mapping.driverRef || 'MOTORISTA',
+          drvNameRaw,
+          msg,
+          'O vínculo oficial foi mantido pelo COD MOTORISTA cadastrado no Firebase.'
+        );
+      }
+
+      // 2. Official Factory Matching (strict by COD FÁBRICA when column is mapped or value supplied)
+      const facCode = mappedValues.factoryCode;
+      const facNameRaw = mappedValues.factoryRef;
+      const hasFactoryCodeCol = Boolean(mapping.factoryCode);
+      const matchedFac = hasFactoryCodeCol
+        ? facCode
+          ? findFactoryMatch(facNameRaw, factories, facCode, auxInputs, false)
+          : undefined
+        : findFactoryMatch(facNameRaw, factories, undefined, auxInputs, true);
+
+      if (!matchedFac) {
+        const reason = hasFactoryCodeCol && !facCode
+          ? 'Código da fábrica (COD FÁBRICA) não informado na linha.'
+          : facCode
+          ? `Fábrica código "${facCode}" não encontrada no cadastro oficial do Firebase.`
+          : `Fábrica "${facNameRaw || '(vazio)'}" não encontrada no cadastro oficial do Firebase.`;
+        rejectionReasons.push(reason);
+        addIssue(
+          'ERRO_CRITICO',
+          mapping.factoryCode || mapping.factoryRef || 'COD FÁBRICA',
+          facCode || facNameRaw,
+          reason,
+          'Cadastre a fábrica ou corrija o COD FÁBRICA para corresponder a uma unidade oficial existente no Firebase.'
+        );
+      } else if (facNameRaw && areNamesNoticeablyDifferent(facNameRaw, matchedFac.name)) {
+        const msg = `Conferência: fábrica na planilha ("${facNameRaw}") difere do cadastro oficial ("${matchedFac.name}") para código ${matchedFac.code}.`;
+        rowWarnings.push(msg);
+        addIssue(
+          'ADVERTENCIA',
+          mapping.factoryRef || 'FÁBRICA',
+          facNameRaw,
+          msg,
+          'O vínculo oficial foi mantido pelo COD FÁBRICA cadastrado no Firebase.'
+        );
+      }
+
+      // 3. Official Vehicle Matching: blank CARRETA is allowed (pending association), non-empty MUST exist in Firebase
+      const rawVehicleInput = mappedValues.vehicleRef;
+      const plateClean = rawVehicleInput.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const matchedVeh = rawVehicleInput ? findVehicleMatch(rawVehicleInput, vehicles) : undefined;
+      const vehiclePendingAssociation = !plateClean;
+
+      if (vehiclePendingAssociation) {
+        rowPendingFields.push('vehiclePlate');
+        rowWarnings.push('Carreta/placa em branco na planilha — viagem marcada com veículo pendente de associação');
+        addIssue(
+          'PENDENCIA',
+          mapping.vehicleRef || 'CARRETA',
+          '',
+          'Carreta/placa em branco na planilha.',
+          'Associar uma placa já cadastrada em Histórico de Viagens -> Editar.'
+        );
+      } else if (!matchedVeh) {
+        const reason = `Veículo/Carreta "${rawVehicleInput}" não encontrado no cadastro oficial do Firebase.`;
+        rejectionReasons.push(reason);
+        addIssue(
+          'ERRO_CRITICO',
+          mapping.vehicleRef || 'CARRETA',
+          rawVehicleInput,
+          reason,
+          'Cadastre o veículo ou corrija a placa na planilha para uma placa oficial existente no Firebase.'
+        );
+      }
+
+      if (rejectionReasons.length > 0 || !matchedDrv || !matchedFac) {
+        const fullReason = rejectionReasons.join(' ');
+        return pushRow('ERROR', fullReason, {
+          matchedDriver: matchedDrv
+            ? { id: matchedDrv.id, code: matchedDrv.code, name: matchedDrv.name }
+            : undefined,
+          matchedFactory: matchedFac
+            ? { id: matchedFac.id, code: matchedFac.code, name: matchedFac.name, uf: matchedFac.uf }
+            : undefined,
+          matchedVehicle: matchedVeh ? { id: matchedVeh.id, plate: matchedVeh.plate } : undefined,
+          rejectionReason: fullReason,
+        });
+      }
+
+      // Date/time validations (non-blocking: import with alerts)
+      if (!effectiveDepartureIso) {
+        rowPendingFields.push('departureDate');
+        rowWarnings.push(
+          puxadaRes.invalidReason || saidaRevendaRes.invalidReason || 'Data de puxada/saída ausente'
+        );
+        addIssue(
+          'PENDENCIA',
+          mapping.departureDate || 'DATA DE PUXADA',
+          mappedValues.departureDate || mappedValues.saidaRevenda,
+          puxadaRes.invalidReason || 'Data de puxada/saída não informada ou inválida.',
+          'Corrigir data/hora de saída na edição da viagem.'
+        );
+      } else {
+        if (puxadaRes.hadValue && !puxadaRes.iso) {
+          rowPendingFields.push('puxadaDate');
+          rowWarnings.push(`Data de Puxada inválida ("${mappedValues.departureDate}")`);
+          addIssue(
+            'PENDENCIA',
+            mapping.departureDate || 'DATA DE PUXADA',
+            mappedValues.departureDate,
+            puxadaRes.invalidReason || 'Data de Puxada inválida',
+            'Corrigir data de puxada.'
+          );
+        }
+        if (saidaRevendaRes.hadValue && !saidaRevendaRes.iso) {
+          rowPendingFields.push('departureDate');
+          rowWarnings.push(`Saída Revenda inválida ("${mappedValues.saidaRevenda}")`);
+          addIssue(
+            'PENDENCIA',
+            mapping.saidaRevenda || 'SAIDA REVENDA',
+            mappedValues.saidaRevenda,
+            saidaRevendaRes.invalidReason || 'Horário de Saída Revenda inválido',
+            'Revisar horário de saída da revenda.'
+          );
+        }
+      }
+
+      const stageChecks: Array<{
+        key: string;
+        label: string;
+        col: string;
+        raw: string;
+        res: ReturnType<typeof parseImportDateTime>;
+      }> = [
+        {
+          key: 'arrivalDate',
+          label: 'Chegada Fábrica',
+          col: mapping.arrivalDate || 'CHEGADA FÁBRICA',
+          raw: mappedValues.arrivalDate,
+          res: arrivalRes,
+        },
+        {
+          key: 'unloadingStartDate',
+          label: 'Entrada Carregamento',
+          col: mapping.unloadingStartDate || 'ENTRADA CARREGAMENTO',
+          raw: mappedValues.unloadingStartDate,
+          res: loadingRes,
+        },
+        {
+          key: 'factoryDepartureDate',
+          label: 'Saída Fábrica',
+          col: mapping.factoryDepartureDate || 'SAIDA FÁBRICA',
+          raw: mappedValues.factoryDepartureDate,
+          res: factoryDepRes,
+        },
+        {
+          key: 'returnDate',
+          label: 'Chegada Revenda',
+          col: mapping.returnDate || 'CHEGADA REVENDA',
+          raw: mappedValues.returnDate,
+          res: returnRes,
+        },
+      ];
+
+      for (const st of stageChecks) {
+        if (st.res.hadValue && !st.res.iso) {
+          rowPendingFields.push(st.key);
+          rowWarnings.push(`${st.label} inválida ("${st.raw}")`);
+          addIssue(
+            'ADVERTENCIA',
+            st.col,
+            st.raw,
+            st.res.invalidReason || `${st.label} inválida`,
+            `Ajustar data/hora de ${st.label} para cálculo preciso do KPI.`
+          );
+        } else if (!st.res.hadValue && mapping[st.key]) {
+          rowPendingFields.push(st.key);
+          rowWarnings.push(`${st.label} não preenchida`);
+        }
+      }
+
+      // Chronology checks (warning only — never drops record)
+      const depMs = effectiveDepartureIso ? parseDateSafe(effectiveDepartureIso)?.getTime() : undefined;
+      const arrMs = arrivalRes.iso ? parseDateSafe(arrivalRes.iso)?.getTime() : undefined;
+      const loadMs = loadingRes.iso ? parseDateSafe(loadingRes.iso)?.getTime() : undefined;
+      const facDepMs = factoryDepRes.iso ? parseDateSafe(factoryDepRes.iso)?.getTime() : undefined;
+      const retMs = returnRes.iso ? parseDateSafe(returnRes.iso)?.getTime() : undefined;
+
+      if (facDepMs !== undefined && retMs !== undefined && retMs < facDepMs) {
+        rowPendingFields.push('returnDate');
+        rowWarnings.push('Chegada Revenda anterior à Saída Fábrica (horário invertido)');
+        addIssue(
+          'ADVERTENCIA',
+          mapping.returnDate || 'CHEGADA REVENDA',
+          `${mappedValues.factoryDepartureDate} -> ${mappedValues.returnDate}`,
+          'Horário de Chegada Revenda é anterior à Saída Fábrica.',
+          'Conferir data/hora de retorno e saída da fábrica.'
+        );
+      } else if (loadMs !== undefined && facDepMs !== undefined && facDepMs < loadMs) {
+        rowWarnings.push('Saída Fábrica anterior à Entrada Carregamento');
+      } else if (arrMs !== undefined && loadMs !== undefined && loadMs < arrMs) {
+        rowWarnings.push('Entrada Carregamento anterior à Chegada Fábrica');
+      } else if (depMs !== undefined && arrMs !== undefined && arrMs < depMs) {
+        rowWarnings.push('Chegada Fábrica anterior à Saída Revenda');
+      }
+
+      // KM checks
+      const startKm = parseBrNumber(rawMappedValues.startKm);
+      const endKm = parseBrNumber(rawMappedValues.endKm);
+      if (startKm === null) {
+        rowPendingFields.push('startKm');
+        rowWarnings.push('KM Saída ausente ou inválido');
+        addIssue(
+          'PENDENCIA',
+          mapping.startKm || 'KM SAIDA',
+          mappedValues.startKm,
+          'KM de saída não informado.',
+          'Informar hodômetro inicial na revisão.'
+        );
+      }
+      if (endKm === null) {
+        rowPendingFields.push('endKm');
+        rowWarnings.push('KM Chegada ausente ou inválido');
+        addIssue(
+          'PENDENCIA',
+          mapping.endKm || 'KM CHEGADA',
+          mappedValues.endKm,
+          'KM de chegada não informado.',
+          'Informar hodômetro final para contabilizar KM rodado.'
+        );
+      } else if (startKm !== null && endKm < startKm) {
+        rowPendingFields.push('endKm');
+        rowWarnings.push(`KM Chegada (${endKm}) menor que KM Saída (${startKm})`);
+        addIssue(
+          'ADVERTENCIA',
+          mapping.endKm || 'KM CHEGADA',
+          `${startKm} -> ${endKm}`,
+          'Hodômetro final menor que inicial.',
+          'Corrigir KM na edição da viagem.'
+        );
+      }
+
+      // Realtime conflict check if explicit order/NF matches an existing TEMPO_REAL trip
+      const explicitOrder = mappedValues.orderNumber || mappedValues.nfSaida;
+      const matchedDriverInfo = { id: matchedDrv.id, code: matchedDrv.code, name: matchedDrv.name };
+      const matchedFactoryInfo = {
+        id: matchedFac.id,
+        code: matchedFac.code,
+        name: matchedFac.name,
+        uf: matchedFac.uf,
+      };
+      const matchedVehicleInfo = matchedVeh ? { id: matchedVeh.id, plate: matchedVeh.plate } : undefined;
+
+      if (explicitOrder) {
+        const matchedRealTrip = trips.find(
+          (t) =>
+            t.tripNumber.toUpperCase() === explicitOrder.toUpperCase() ||
+            (t.orderNumbers ?? []).some((o) => o.toUpperCase() === explicitOrder.toUpperCase())
+        );
+        if (matchedRealTrip) {
+          if (matchedRealTrip.dataOrigin === 'TEMPO_REAL' && !allowOverwriteRealtime) {
             return pushRow(
               'PROTECTED_REALTIME',
-              `Pedido ${orderNum} possui registro em tempo real do motorista — protegido contra sobrescrita.`
+              `Viagem ${matchedRealTrip.tripNumber} possui registro em Tempo Real — protegida contra sobrescrita.`
             );
           }
-          return pushRow('READY_UPDATE', `Atualização autorizada sobre viagem ${existingTrip.tripNumber}.`);
+          if (matchedRealTrip.dataOrigin === 'TEMPO_REAL' && allowOverwriteRealtime) {
+            return pushRow(
+              'READY_UPDATE',
+              `Atualizará viagem em Tempo Real #${matchedRealTrip.tripNumber} (autorização administrativa).`,
+              {
+                matchedDriver: matchedDriverInfo,
+                matchedFactory: matchedFactoryInfo,
+                matchedVehicle: matchedVehicleInfo,
+                vehiclePendingAssociation,
+              }
+            );
+          }
         }
-        return pushRow('SKIP_DUPLICATE', `Pedido ${orderNum} já cadastrado na base.`);
       }
 
-      const startKm = parseBrNumber(mappedValues.startKm);
-      const endKm = parseBrNumber(mappedValues.endKm);
-      if (startKm !== null && endKm !== null && endKm < startKm) {
-        return pushRow('ERROR', `KM final (${endKm}) menor que KM inicial (${startKm}).`);
+      const fp = buildImportTripFingerprint({
+        driverCode: matchedDrv.code,
+        driverName: matchedDrv.name,
+        factoryCode: matchedFac.code,
+        factoryName: matchedFac.name,
+        vehiclePlate: matchedVeh?.plate || 'PENDENTE',
+        puxadaDate: puxadaRes.dateKey || effectiveBaseDateKey || '',
+        departureDate: effectiveDepartureIso || '',
+        startKm: startKm ?? undefined,
+        endKm: endKm ?? undefined,
+        nfSaida: mappedValues.nfSaida,
+      });
+
+      if (seenKeysInBatch.has(fp)) {
+        return pushRow('SKIP_DUPLICATE', 'Registro idêntico duplicado dentro da própria seleção.');
+      }
+      seenKeysInBatch.add(fp);
+
+      if (existingTripFingerprints.has(fp)) {
+        return pushRow('SKIP_DUPLICATE', 'Viagem idêntica já importada anteriormente na base.');
       }
 
-      return pushRow('READY_INSERT', `Pronta para importar (${drv.name} → ${fac.code} • ${veh.plate}).`);
+      const plateDisplay = matchedVeh?.plate || 'Pendente de veículo';
+      const alertNote = rowWarnings.length > 0 ? ` · Alertas: ${rowWarnings.join('; ')}` : '';
+      return pushRow(
+        'READY_INSERT',
+        `${matchedDrv.code} — ${matchedDrv.name} → ${matchedFac.code} — ${matchedFac.name} (${plateDisplay})${alertNote}`,
+        {
+          matchedDriver: matchedDriverInfo,
+          matchedFactory: matchedFactoryInfo,
+          matchedVehicle: matchedVehicleInfo,
+          vehiclePendingAssociation,
+        }
+      );
     }
 
     if (importType === 'MOVEMENTS') {
       const orderNum = mappedValues.orderNumber;
-      if (!orderNum) return pushRow('ERROR', 'Número do pedido/viagem obrigatório.');
+      if (!orderNum) {
+        const msg = 'Número do pedido/viagem obrigatório.';
+        return pushRow('ERROR', msg, { rejectionReason: msg });
+      }
       const existingTrip = trips.find(
         (t) =>
           t.tripNumber.toUpperCase() === orderNum.toUpperCase() ||
           (t.orderNumbers ?? []).some((o) => o.toUpperCase() === orderNum.toUpperCase())
       );
       if (!existingTrip) {
-        return pushRow('ERROR', `Viagem/Pedido "${orderNum}" não encontrado no banco.`);
+        const msg = `Viagem/Pedido "${orderNum}" não encontrado no banco.`;
+        return pushRow('ERROR', msg, { rejectionReason: msg });
       }
       if (existingTrip.dataOrigin === 'TEMPO_REAL' && !allowOverwriteRealtime) {
         return pushRow(
@@ -1140,14 +1750,21 @@ export function validateAndPreviewImportRows(params: {
 
     if (importType === 'MILEAGE') {
       const veh = findVehicleMatch(mappedValues.vehicleRef, vehicles);
-      const dt = normalizeImportDate(mappedValues.date)?.slice(0, 10);
-      const startKm = parseBrNumber(mappedValues.startKm);
-      const endKm = parseBrNumber(mappedValues.endKm);
+      const dt = normalizeImportDate(rawMappedValues.date)?.slice(0, 10);
+      const startKm = parseBrNumber(rawMappedValues.startKm);
+      const endKm = parseBrNumber(rawMappedValues.endKm);
 
-      if (!veh) return pushRow('ERROR', `Placa "${mappedValues.vehicleRef}" não encontrada.`);
-      if (!dt) return pushRow('ERROR', `Data inválida: "${mappedValues.date}".`);
+      if (!veh) {
+        const msg = `Veículo/Placa "${mappedValues.vehicleRef}" não encontrado no cadastro oficial do Firebase.`;
+        return pushRow('ERROR', msg, { rejectionReason: msg });
+      }
+      if (!dt) {
+        const msg = `Data inválida: "${mappedValues.date}".`;
+        return pushRow('ERROR', msg, { rejectionReason: msg });
+      }
       if (startKm === null || endKm === null || startKm < 0 || endKm < startKm) {
-        return pushRow('ERROR', `Hodômetro inválido (${mappedValues.startKm} → ${mappedValues.endKm}).`);
+        const msg = `Hodômetro inválido (${mappedValues.startKm} → ${mappedValues.endKm}).`;
+        return pushRow('ERROR', msg, { rejectionReason: msg });
       }
 
       const kmDriven = Math.round(endKm - startKm);
@@ -1178,20 +1795,34 @@ export function validateAndPreviewImportRows(params: {
         return pushRow('SKIP_DUPLICATE', conflict.reason || 'Duplicidade já registrada.');
       }
       if (conflict.isDivergent) {
-        return pushRow('READY_INSERT', `Importará para conferência (DIVERGÊNCIA: ${conflict.reason})`);
+        rowWarnings.push(conflict.reason || 'Divergência de KM');
+        return pushRow('READY_INSERT', `Importará para conferência (DIVERGÊNCIA: ${conflict.reason})`, {
+          matchedVehicle: { id: veh.id, plate: veh.plate },
+        });
       }
-      return pushRow('READY_INSERT', `Pronto para importar (${veh.plate} • ${kmDriven} km em ${dt}).`);
+      return pushRow('READY_INSERT', `Pronto para importar (${veh.plate} • ${kmDriven} km em ${dt}).`, {
+        matchedVehicle: { id: veh.id, plate: veh.plate },
+      });
     }
 
     if (importType === 'MEALS') {
-      const drv = findDriverMatch(mappedValues.driverRef, drivers);
-      const dt = normalizeImportDate(mappedValues.date)?.slice(0, 10);
-      const amount = parseBrNumber(mappedValues.amount);
+      const drv = findDriverMatch(mappedValues.driverRef, drivers, undefined, auxInputs, users, true);
+      const dt = normalizeImportDate(rawMappedValues.date)?.slice(0, 10);
+      const amount = parseBrNumber(rawMappedValues.amount);
       const mealType = normalizeMealType(mappedValues.mealType);
 
-      if (!drv) return pushRow('ERROR', `Motorista "${mappedValues.driverRef}" não encontrado.`);
-      if (!dt) return pushRow('ERROR', `Data inválida: "${mappedValues.date}".`);
-      if (amount === null || amount < 0) return pushRow('ERROR', `Valor inválido: "${mappedValues.amount}".`);
+      if (!drv) {
+        const msg = `Motorista "${mappedValues.driverRef}" não encontrado no cadastro oficial do Firebase.`;
+        return pushRow('ERROR', msg, { rejectionReason: msg });
+      }
+      if (!dt) {
+        const msg = `Data inválida: "${mappedValues.date}".`;
+        return pushRow('ERROR', msg, { rejectionReason: msg });
+      }
+      if (amount === null || amount < 0) {
+        const msg = `Valor inválido: "${mappedValues.amount}".`;
+        return pushRow('ERROR', msg, { rejectionReason: msg });
+      }
 
       const batchKey = `MEAL:${drv.id}:${dt}:${mealType}:${amount.toFixed(2)}`;
       if (seenKeysInBatch.has(batchKey)) {
@@ -1210,17 +1841,25 @@ export function validateAndPreviewImportRows(params: {
         return pushRow('SKIP_DUPLICATE', `Despesa idêntica já lançada para ${drv.name} em ${dt}.`);
       }
 
-      return pushRow('READY_INSERT', `Pronta (${drv.name} • ${MEAL_TYPE_LABELS[mealType]} • R$ ${amount.toFixed(2)}).`);
+      return pushRow('READY_INSERT', `Pronta (${drv.code} — ${drv.name} • ${MEAL_TYPE_LABELS[mealType]} • R$ ${amount.toFixed(2)}).`, {
+        matchedDriver: { id: drv.id, code: drv.code, name: drv.name },
+      });
     }
 
     // PRODUCTIVITY (Metas históricas por motorista/mês)
-    const drv = findDriverMatch(mappedValues.driverRef, drivers);
+    const drv = findDriverMatch(mappedValues.driverRef, drivers, undefined, auxInputs, users, true);
     const periodKey = mappedValues.periodKey.trim();
-    if (!drv) return pushRow('ERROR', `Motorista "${mappedValues.driverRef}" não encontrado.`);
-    if (!/^\d{4}-\d{2}$/.test(periodKey) && periodKey !== 'DEFAULT') {
-      return pushRow('ERROR', `Competência inválida (use AAAA-MM): "${periodKey}".`);
+    if (!drv) {
+      const msg = `Motorista "${mappedValues.driverRef}" não encontrado no cadastro oficial do Firebase.`;
+      return pushRow('ERROR', msg, { rejectionReason: msg });
     }
-    return pushRow('READY_INSERT', `Meta mensal pronta para ${drv.name} (${periodKey}).`);
+    if (!/^\d{4}-\d{2}$/.test(periodKey) && periodKey !== 'DEFAULT') {
+      const msg = `Competência inválida (use AAAA-MM): "${periodKey}".`;
+      return pushRow('ERROR', msg, { rejectionReason: msg });
+    }
+    return pushRow('READY_INSERT', `Meta mensal pronta para ${drv.code} — ${drv.name} (${periodKey}).`, {
+      matchedDriver: { id: drv.id, code: drv.code, name: drv.name },
+    });
   });
 
   return {
@@ -1228,9 +1867,17 @@ export function validateAndPreviewImportRows(params: {
     totalRows: rawRows.length,
     readyInsertCount,
     readyUpdateCount,
+    pendingAlertCount,
+    pendingVehicleCount,
+    warningCount,
     duplicateCount,
     protectedRealtimeCount,
     errorCount,
+    linkedDriversCount: linkedDriverIds.size,
+    linkedFactoriesCount: linkedFactoryIds.size,
+    linkedVehiclesCount: linkedVehicleIds.size,
+    detectedPeriods: formatImportedPeriodsList(detectedIsoDates),
+    issues: allIssues,
     rows: previewRows,
   };
 }
@@ -1244,6 +1891,7 @@ export function isTripDelayed(
   nowMs = Date.now(),
   delayAlertHours = 24
 ): boolean {
+  if (trip.dataOrigin === 'IMPORTACAO') return false;
   if (trip.status === 'CANCELADA') return false;
   if (trip.hasOccurrence && trip.occurrenceSummary?.toLowerCase().includes('atraso')) {
     return true;

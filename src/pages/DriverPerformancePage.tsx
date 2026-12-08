@@ -295,7 +295,15 @@ export function DriverPerformancePage({
                         <td className="py-3.5 px-3 text-slate-200">
                           {t.factoryCode} — {t.factoryName} ({t.factoryUf})
                         </td>
-                        <td className="py-3.5 px-3 font-mono text-cyan-300 font-medium">{t.vehiclePlate}</td>
+                        <td className="py-3.5 px-3 font-mono font-medium">
+                          {t.vehiclePlate && t.vehiclePlate !== 'PENDENTE' ? (
+                            <span className="text-cyan-300">{t.vehiclePlate}</span>
+                          ) : (
+                            <span className="inline-flex px-1.5 py-0.5 rounded border bg-amber-500/15 text-amber-300 border-amber-400/35 text-[10px] font-semibold">
+                              Pendente
+                            </span>
+                          )}
+                        </td>
                         <td className="py-3.5 px-3 font-mono text-slate-300">
                           {formatDurationHours(m.totalCycleHours)}
                         </td>

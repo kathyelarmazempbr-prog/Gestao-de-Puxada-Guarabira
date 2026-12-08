@@ -188,7 +188,15 @@ export function FactoryAnalysisPage({
                         <td className="py-3.5 px-3 text-slate-200">
                           {t.driverCode} — {t.driverName}
                         </td>
-                        <td className="py-3.5 px-3 font-mono font-medium text-cyan-300">{t.vehiclePlate}</td>
+                        <td className="py-3.5 px-3 font-mono font-medium">
+                          {t.vehiclePlate && t.vehiclePlate !== 'PENDENTE' ? (
+                            <span className="text-cyan-300">{t.vehiclePlate}</span>
+                          ) : (
+                            <span className="inline-flex px-1.5 py-0.5 rounded border bg-amber-500/15 text-amber-300 border-amber-400/35 text-[10px] font-semibold">
+                              Pendente
+                            </span>
+                          )}
+                        </td>
                         <td className="py-3.5 px-3 font-mono text-slate-300">{formatDateTime(t.arrivalDate)}</td>
                         <td className="py-3.5 px-3 font-mono text-slate-200">
                           {formatDurationHours(computeTripMetrics(t).totalCycleHours)}

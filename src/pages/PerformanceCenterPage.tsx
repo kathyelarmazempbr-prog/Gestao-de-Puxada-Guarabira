@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -31,11 +31,18 @@ import type {
   Driver,
   Factory,
   KpiCode,
+  PeriodFilter,
   PlatformSettings,
   Trip,
   Vehicle,
 } from '../types.ts';
-import { PERIOD_PRESET_LABELS } from '../utils/analytics.ts';
+import {
+  formatMonthLabel,
+  getMonthKey,
+  getTripAnchorDate,
+  isTripRealized,
+  PERIOD_PRESET_LABELS,
+} from '../utils/analytics.ts';
 import type { KpiGlobalFilter } from '../utils/kpiEngine.ts';
 import {
   computeDriverKpiRows,
@@ -45,6 +52,7 @@ import {
   computeVehicleKpiRows,
   computeWaitHotspots,
   DEFAULT_KPI_GLOBAL_FILTER,
+  filterTripsByEntity,
   filterTripsForKpis,
   formatKpiHours,
   formatKpiValue,
@@ -58,6 +66,8 @@ interface PerformanceCenterPageProps {
   vehicles: Vehicle[];
   settings: PlatformSettings;
   isAdmin: boolean;
+  periodFilter?: PeriodFilter;
+  onPeriodFilterChange?: (next: PeriodFilter) => void;
   onSettingsUpdated: () => void;
 }
 
@@ -78,6 +88,23 @@ const SUB_TABS: Array<{ id: CenterTab; label: string; icon: React.ComponentType<
   { id: 'settings', label: 'Fórmulas e Config.', icon: SlidersHorizontal },
 ];
 
+function deriveSyncedHeaderPeriod(filter: KpiGlobalFilter, referenceDate = new Date()): PeriodFilter {
+  if (filter.monthKey !== 'ALL') {
+    const thisMonthKey = `${referenceDate.getFullYear()}-${String(referenceDate.getMonth() + 1).padStart(2, '0')}`;
+    const prevDt = new Date(referenceDate.getFullYear(), referenceDate.getMonth() - 1, 1);
+    const lastMonthKey = `${prevDt.getFullYear()}-${String(prevDt.getMonth() + 1).padStart(2, '0')}`;
+    if (filter.monthKey === thisMonthKey) return { preset: 'thisMonth' };
+    if (filter.monthKey === lastMonthKey) return { preset: 'lastMonth' };
+    return { preset: 'all' };
+  }
+  if (filter.year !== 'ALL') {
+    if (filter.year === String(referenceDate.getFullYear())) return { preset: 'thisYear' };
+    if (filter.year === String(referenceDate.getFullYear() - 1)) return { preset: 'lastYear' };
+    return { preset: 'all' };
+  }
+  return filter.period;
+}
+
 export function PerformanceCenterPage({
   trips,
   drivers,
@@ -85,50 +112,125 @@ export function PerformanceCenterPage({
   vehicles,
   settings,
   isAdmin,
+  periodFilter,
+  onPeriodFilterChange,
   onSettingsUpdated,
 }: PerformanceCenterPageProps) {
   const [activeTab, setActiveTab] = useState<CenterTab>('overview');
-  const [filter, setFilter] = useState<KpiGlobalFilter>(DEFAULT_KPI_GLOBAL_FILTER);
+  const [filter, setFilter] = useState<KpiGlobalFilter>(() => ({
+    ...DEFAULT_KPI_GLOBAL_FILTER,
+    period: periodFilter ?? DEFAULT_KPI_GLOBAL_FILTER.period,
+  }));
   const [trendCode, setTrendCode] = useState<Exclude<KpiCode, 'KM'>>('TMV');
   const [compareMetric, setCompareMetric] = useState<KpiCode>('TMV');
+
+  const lastSyncedHeaderPeriodRef = useRef<PeriodFilter | undefined>(periodFilter);
+
+  useEffect(() => {
+    if (!periodFilter) return;
+    const prevExt = lastSyncedHeaderPeriodRef.current;
+    const isSameAsLastExternal =
+      prevExt &&
+      prevExt.preset === periodFilter.preset &&
+      (prevExt.startDate ?? '') === (periodFilter.startDate ?? '') &&
+      (prevExt.endDate ?? '') === (periodFilter.endDate ?? '');
+    if (isSameAsLastExternal) return;
+
+    lastSyncedHeaderPeriodRef.current = periodFilter;
+    setFilter((prev) => ({
+      ...prev,
+      period: periodFilter,
+      monthKey: 'ALL',
+      year: 'ALL',
+    }));
+  }, [periodFilter]);
+
+  function handleFilterChange(next: KpiGlobalFilter) {
+    setFilter(next);
+    if (onPeriodFilterChange) {
+      const synced = deriveSyncedHeaderPeriod(next);
+      lastSyncedHeaderPeriodRef.current = synced;
+      onPeriodFilterChange(synced);
+    }
+  }
 
   const definitions = settings.kpiDefinitions ?? [];
   const unconfirmedCount = definitions.filter((d) => !d.confirmed).length;
 
+  const entityLookup = useMemo(
+    () => ({ factories, drivers, vehicles }),
+    [factories, drivers, vehicles]
+  );
+
+  const realizedTripsTotal = useMemo(() => trips.filter(isTripRealized), [trips]);
+
+  const entityScopedRealized = useMemo(
+    () => filterTripsByEntity(trips, filter, entityLookup),
+    [trips, filter, entityLookup]
+  );
+
+  const latestAvailableMonth = useMemo(() => {
+    const source = entityScopedRealized.length > 0 ? entityScopedRealized : realizedTripsTotal;
+    const keys = source
+      .map((t) => getMonthKey(getTripAnchorDate(t)))
+      .filter((k): k is string => Boolean(k))
+      .sort((a, b) => b.localeCompare(a));
+    return keys[0] ?? null;
+  }, [entityScopedRealized, realizedTripsTotal]);
+
   const filteredTrips = useMemo(
-    () => filterTripsForKpis(trips, filter),
-    [trips, filter]
+    () => filterTripsForKpis(trips, filter, new Date(), entityLookup),
+    [trips, filter, entityLookup]
   );
 
   const kpiCards = useMemo(
-    () => computeKpiDashboardCards(trips, definitions, filter),
-    [trips, definitions, filter]
+    () => computeKpiDashboardCards(trips, definitions, filter, new Date(), entityLookup),
+    [trips, definitions, filter, entityLookup]
   );
 
+  const effectiveYear =
+    filter.year !== 'ALL'
+      ? filter.year
+      : filter.period.preset === 'lastYear'
+      ? String(new Date().getFullYear() - 1)
+      : filter.period.preset === 'thisYear'
+      ? String(new Date().getFullYear())
+      : 'ALL';
+
   const monthlySeries = useMemo(
-    () => computeKpiMonthlySeries(trips, definitions, filter, 6, new Date(), filter.year),
-    [trips, definitions, filter]
+    () =>
+      computeKpiMonthlySeries(
+        trips,
+        definitions,
+        filter,
+        6,
+        new Date(),
+        effectiveYear,
+        entityLookup,
+        filter.monthKey
+      ),
+    [trips, definitions, filter, effectiveYear, entityLookup]
   );
 
   const factoryRows = useMemo(
-    () => computeFactoryKpiRows(factories, trips, definitions, filter),
-    [factories, trips, definitions, filter]
+    () => computeFactoryKpiRows(factories, trips, definitions, filter, new Date(), entityLookup),
+    [factories, trips, definitions, filter, entityLookup]
   );
 
   const driverRows = useMemo(
-    () => computeDriverKpiRows(drivers, factories, trips, definitions, filter),
-    [drivers, factories, trips, definitions, filter]
+    () => computeDriverKpiRows(drivers, factories, trips, definitions, filter, new Date(), entityLookup),
+    [drivers, factories, trips, definitions, filter, entityLookup]
   );
 
   const vehicleRows = useMemo(
-    () => computeVehicleKpiRows(vehicles, trips, definitions, filter),
-    [vehicles, trips, definitions, filter]
+    () => computeVehicleKpiRows(vehicles, trips, definitions, filter, new Date(), entityLookup),
+    [vehicles, trips, definitions, filter, entityLookup]
   );
 
   const tmeDef = getDefinitionByCode(definitions, 'TME');
   const waitHotspots = useMemo(
-    () => computeWaitHotspots(factories, trips, tmeDef, filter),
-    [factories, trips, tmeDef, filter]
+    () => computeWaitHotspots(factories, trips, tmeDef, filter, new Date(), entityLookup),
+    [factories, trips, tmeDef, filter, entityLookup]
   );
 
   const compareDef = getDefinitionByCode(definitions, compareMetric);
@@ -136,7 +238,7 @@ export function PerformanceCenterPage({
 
   const activePeriodText =
     filter.monthKey !== 'ALL'
-      ? `Mês ${filter.monthKey}`
+      ? formatMonthLabel(filter.monthKey)
       : filter.year !== 'ALL'
       ? `Ano ${filter.year}`
       : PERIOD_PRESET_LABELS[filter.period.preset];
@@ -205,12 +307,79 @@ export function PerformanceCenterPage({
       {activeTab !== 'settings' && (
         <KpiGlobalFilterBar
           value={filter}
-          onChange={setFilter}
+          onChange={handleFilterChange}
           factories={factories}
           drivers={drivers}
           vehicles={vehicles}
           trips={trips}
         />
+      )}
+
+      {activeTab !== 'settings' && filteredTrips.length === 0 && realizedTripsTotal.length > 0 && (
+        <div className="rounded-2xl bg-blue-950/50 border border-cyan-400/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {entityScopedRealized.length > 0 ? (
+            <>
+              <p className="text-xs text-slate-200">
+                Nenhuma viagem concluída no recorte <strong className="text-white">{activePeriodText}</strong>, mas há{' '}
+                <strong className="text-cyan-300 font-mono">{entityScopedRealized.length}</strong> viagem(ns) concluída(s) na base histórica
+                {latestAvailableMonth ? ` (mais recente: ${formatMonthLabel(latestAvailableMonth)})` : ''}.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {latestAvailableMonth && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleFilterChange({
+                        ...filter,
+                        period: { preset: 'all' },
+                        monthKey: latestAvailableMonth,
+                        year: 'ALL',
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-xs font-semibold text-cyan-200 cursor-pointer"
+                  >
+                    Ver {formatMonthLabel(latestAvailableMonth)}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleFilterChange({
+                      ...filter,
+                      period: { preset: 'all' },
+                      monthKey: 'ALL',
+                      year: 'ALL',
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-blue-600/25 hover:bg-blue-600/40 border border-blue-400/35 text-xs font-semibold text-white cursor-pointer"
+                >
+                  Ver todo o período
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-slate-200">
+                Nenhuma viagem concluída corresponde aos filtros de entidade/origem selecionados, mas há{' '}
+                <strong className="text-cyan-300 font-mono">{realizedTripsTotal.length}</strong> viagem(ns) concluída(s) na base histórica.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleFilterChange({
+                      ...DEFAULT_KPI_GLOBAL_FILTER,
+                      period: { preset: 'all' },
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-blue-600/25 hover:bg-blue-600/40 border border-blue-400/35 text-xs font-semibold text-white cursor-pointer"
+                >
+                  Limpar filtros e ver tudo
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       )}
 
       {activeTab === 'overview' && (
@@ -259,10 +428,15 @@ export function PerformanceCenterPage({
                       <DeltaEvaluationBadge delta={card.delta} />
                     </div>
                     <p className="text-[10px] text-slate-400 leading-tight">
-                      {card.current.consideredCount} viagem(ns) considerada(s)
-                      {card.current.incompleteCount > 0
-                        ? ` · ${card.current.incompleteCount} incompleta(s)`
-                        : ''}
+                      {card.current.totalTrips === 0
+                        ? 'Sem viagens concluídas no recorte selecionado'
+                        : card.current.value === null
+                        ? `0/${card.current.totalTrips} considerada(s) — sem registros de ${card.definition.formulaLabel}`
+                        : `${card.current.consideredCount} viagem(ns) considerada(s)${
+                            card.current.incompleteCount > 0
+                              ? ` · ${card.current.incompleteCount} incompleta(s)`
+                              : ''
+                          }`}
                     </p>
                   </div>
                 </div>
@@ -485,6 +659,8 @@ export function PerformanceCenterPage({
       {activeTab === 'factories' && (
         <FactoryPerformanceView
           factories={factories}
+          drivers={drivers}
+          vehicles={vehicles}
           trips={trips}
           definitions={definitions}
           filter={filter}
@@ -495,6 +671,7 @@ export function PerformanceCenterPage({
         <DriverPerformanceKpiView
           drivers={drivers}
           factories={factories}
+          vehicles={vehicles}
           trips={trips}
           definitions={definitions}
           filter={filter}
@@ -504,6 +681,8 @@ export function PerformanceCenterPage({
       {activeTab === 'fleet' && (
         <FleetPerformanceKpiView
           vehicles={vehicles}
+          factories={factories}
+          drivers={drivers}
           trips={trips}
           definitions={definitions}
           filter={filter}
@@ -513,6 +692,8 @@ export function PerformanceCenterPage({
       {activeTab === 'rankings' && (
         <RankingsAndComparisonView
           drivers={drivers}
+          factories={factories}
+          vehicles={vehicles}
           trips={trips}
           definitions={definitions}
           filter={filter}

@@ -251,6 +251,14 @@ export interface Trip {
   originSource?: 'ADMIN' | 'MOTORISTA';
   dataOrigin?: DataOriginSource;
   importBatchId?: string;
+  sourceFileName?: string;
+  sourceSheetName?: string;
+  originalRowIndex?: number;
+  nfSaida?: string;
+  nfChegada?: string;
+  isIncomplete?: boolean;
+  importPendingFields?: string[];
+  importWarnings?: string[];
   scheduledDate?: string; // YYYY-MM-DD
   scheduledTime?: string; // HH:mm
   assumedAt?: string;
@@ -362,6 +370,10 @@ export interface ImportBatchLog {
   skippedDuplicateCount: number;
   updatedCount: number;
   errorCount: number;
+  pendingCount?: number;
+  warningCount?: number;
+  periodLabels?: string[];
+  sheetsProcessed?: string[];
   summary: string;
   warnings: string[];
   importedBy: string;

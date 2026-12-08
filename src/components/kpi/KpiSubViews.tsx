@@ -95,11 +95,15 @@ const METRIC_SELECTOR_OPTIONS: KpiCode[] = ['TMA', 'TMV', 'TMC', 'TME', 'KM'];
 
 export function FactoryPerformanceView({
   factories,
+  drivers,
+  vehicles,
   trips,
   definitions,
   filter,
 }: {
   factories: Factory[];
+  drivers?: Driver[];
+  vehicles?: Vehicle[];
   trips: Trip[];
   definitions: KpiDefinition[];
   filter: KpiGlobalFilter;
@@ -108,8 +112,13 @@ export function FactoryPerformanceView({
   const [selectedFactoryId, setSelectedFactoryId] = useState<string | null>(null);
 
   const rows = useMemo(
-    () => computeFactoryKpiRows(factories, trips, definitions, filter),
-    [factories, trips, definitions, filter]
+    () =>
+      computeFactoryKpiRows(factories, trips, definitions, filter, new Date(), {
+        factories,
+        drivers,
+        vehicles,
+      }),
+    [factories, drivers, vehicles, trips, definitions, filter]
   );
 
   const activeDef = getDefinitionByCode(definitions, selectedMetric);
@@ -275,12 +284,14 @@ export function FactoryPerformanceView({
 export function DriverPerformanceKpiView({
   drivers,
   factories,
+  vehicles,
   trips,
   definitions,
   filter,
 }: {
   drivers: Driver[];
   factories: Factory[];
+  vehicles?: Vehicle[];
   trips: Trip[];
   definitions: KpiDefinition[];
   filter: KpiGlobalFilter;
@@ -289,16 +300,21 @@ export function DriverPerformanceKpiView({
   const [selectedDriverId, setSelectedDriverId] = useState<string>('');
   const [compareDriverId, setCompareDriverId] = useState<string>('');
 
+  const entityLookup = useMemo(
+    () => ({ drivers, factories, vehicles }),
+    [drivers, factories, vehicles]
+  );
+
   const rows = useMemo(
-    () => computeDriverKpiRows(drivers, factories, trips, definitions, filter),
-    [drivers, factories, trips, definitions, filter]
+    () => computeDriverKpiRows(drivers, factories, trips, definitions, filter, new Date(), entityLookup),
+    [drivers, factories, trips, definitions, filter, entityLookup]
   );
 
   const selectedRow = rows.find((r) => r.driver.id === selectedDriverId) ?? rows[0] ?? null;
   const compareRow = rows.find((r) => r.driver.id === compareDriverId && r.driver.id !== selectedRow?.driver.id) ?? null;
 
   const teamBaseline = useMemo(() => {
-    const filtered = filterTripsForKpis(trips, { ...filter, driverId: 'ALL' });
+    const filtered = filterTripsForKpis(trips, { ...filter, driverId: 'ALL' }, new Date(), entityLookup);
     return {
       TMA: aggregateKpi(filtered, getDefinitionByCode(definitions, 'TMA')),
       TMV: aggregateKpi(filtered, getDefinitionByCode(definitions, 'TMV')),
@@ -307,13 +323,13 @@ export function DriverPerformanceKpiView({
       KM: aggregateKpi(filtered, getDefinitionByCode(definitions, 'KM')),
       tripsCount: filtered.length,
     };
-  }, [trips, definitions, filter]);
+  }, [trips, definitions, filter, entityLookup]);
 
   const driverPrevStats = useMemo(() => {
     if (!selectedRow) return null;
     const prev = derivePreviousGlobalFilter({ ...filter, driverId: selectedRow.driver.id });
     if (!prev) return null;
-    const prevTrips = filterTripsForKpis(trips, prev.filter);
+    const prevTrips = filterTripsForKpis(trips, prev.filter, new Date(), entityLookup);
     return {
       label: prev.label,
       TMA: aggregateKpi(prevTrips, getDefinitionByCode(definitions, 'TMA')),
@@ -323,7 +339,7 @@ export function DriverPerformanceKpiView({
       KM: aggregateKpi(prevTrips, getDefinitionByCode(definitions, 'KM')),
       tripsCount: prevTrips.length,
     };
-  }, [selectedRow, filter, trips, definitions]);
+  }, [selectedRow, filter, trips, definitions, entityLookup]);
 
   const activeDef = getDefinitionByCode(definitions, selectedMetric);
 
@@ -550,11 +566,15 @@ export function DriverPerformanceKpiView({
 
 export function FleetPerformanceKpiView({
   vehicles,
+  factories,
+  drivers,
   trips,
   definitions,
   filter,
 }: {
   vehicles: Vehicle[];
+  factories?: Factory[];
+  drivers?: Driver[];
   trips: Trip[];
   definitions: KpiDefinition[];
   filter: KpiGlobalFilter;
@@ -563,8 +583,13 @@ export function FleetPerformanceKpiView({
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
 
   const rows = useMemo(
-    () => computeVehicleKpiRows(vehicles, trips, definitions, filter),
-    [vehicles, trips, definitions, filter]
+    () =>
+      computeVehicleKpiRows(vehicles, trips, definitions, filter, new Date(), {
+        vehicles,
+        factories,
+        drivers,
+      }),
+    [vehicles, factories, drivers, trips, definitions, filter]
   );
 
   const activeDef = getDefinitionByCode(definitions, selectedMetric);
@@ -635,11 +660,15 @@ export function FleetPerformanceKpiView({
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 {(['TMA', 'TMV', 'TMC', 'TME', 'KM'] as KpiCode[]).map((code) => {
                   const def = getDefinitionByCode(definitions, code);
+                  const agg = selectedRow[code];
                   return (
                     <div key={code} className="rounded-xl bg-[#060E23] border border-blue-500/20 p-3">
                       <span className="text-[10px] font-mono font-bold text-cyan-300">{code}</span>
                       <p className="text-sm font-bold font-mono text-white mt-1">
-                        {formatKpiValue(selectedRow[code].value, def.unit)}
+                        {formatKpiValue(agg.value, def.unit)}
+                      </p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        {agg.consideredCount}/{agg.totalTrips} válidas
                       </p>
                     </div>
                   );
@@ -740,11 +769,15 @@ function toIso(dt: Date): string {
 
 export function RankingsAndComparisonView({
   drivers,
+  factories,
+  vehicles,
   trips,
   definitions,
   filter,
 }: {
   drivers: Driver[];
+  factories?: Factory[];
+  vehicles?: Vehicle[];
   trips: Trip[];
   definitions: KpiDefinition[];
   filter: KpiGlobalFilter;
@@ -759,6 +792,11 @@ export function RankingsAndComparisonView({
   const [customStartB, setCustomStartB] = useState('');
   const [customEndB, setCustomEndB] = useState('');
 
+  const entityLookup = useMemo(
+    () => ({ drivers, factories, vehicles }),
+    [drivers, factories, vehicles]
+  );
+
   const rankingRows = useMemo(
     () =>
       computeDynamicRankings(
@@ -768,9 +806,11 @@ export function RankingsAndComparisonView({
         rankingMetric,
         filter,
         minTripsThreshold,
-        rankingOrder
+        rankingOrder,
+        new Date(),
+        entityLookup
       ),
-    [drivers, trips, definitions, rankingMetric, filter, minTripsThreshold, rankingOrder]
+    [drivers, trips, definitions, rankingMetric, filter, minTripsThreshold, rankingOrder, entityLookup]
   );
 
   const comparisonReport = useMemo(() => {
@@ -807,8 +847,8 @@ export function RankingsAndComparisonView({
       labelB = customStartB && customEndB ? `${customStartB} a ${customEndB}` : 'Período B';
     }
 
-    return compareKpiPeriods(trips, definitions, periodA, periodB, labelA, labelB, filter, now);
-  }, [comparePreset, customStartA, customEndA, customStartB, customEndB, trips, definitions, filter]);
+    return compareKpiPeriods(trips, definitions, periodA, periodB, labelA, labelB, filter, now, entityLookup);
+  }, [comparePreset, customStartA, customEndA, customStartB, customEndB, trips, definitions, filter, entityLookup]);
 
   const rankingUnit =
     rankingMetric === 'VIAGENS'

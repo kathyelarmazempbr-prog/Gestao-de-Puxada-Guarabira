@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUpDown,
   ChevronLeft,
   ChevronRight,
@@ -11,12 +12,14 @@ import {
   Printer,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { TripStatusBadge } from '../components/StatusBadge.tsx';
 import { TripTimelineModal } from '../components/TripTimelineModal.tsx';
 import { api } from '../services/api.ts';
-import type { Driver, Factory, Occurrence, PeriodFilter, Trip, TripStatus, Vehicle } from '../types.ts';
+import type { DataOriginSource, Driver, Factory, Occurrence, PeriodFilter, Trip, TripStatus, Vehicle } from '../types.ts';
+import { DATA_ORIGIN_META } from '../utils/logisticsModules.ts';
 import {
   computeTripMetrics,
   filterTripsByPeriod,
@@ -43,6 +46,8 @@ interface TripsHistoryPageProps {
   onRegisterOccurrence: (trip: Trip) => void;
   onTripUpdated?: () => void;
   onDeleted: (tripId: string) => void;
+  onOpenImport?: () => void;
+  onShowAllPeriods?: () => void;
 }
 
 type SortField = 'departureDate' | 'tripNumber' | 'driverName' | 'factoryName' | 'status';
@@ -63,12 +68,16 @@ export function TripsHistoryPage({
   onRegisterOccurrence,
   onTripUpdated,
   onDeleted,
+  onOpenImport,
+  onShowAllPeriods,
 }: TripsHistoryPageProps) {
   const [search, setSearch] = useState('');
   const [driverFilter, setDriverFilter] = useState('ALL');
   const [factoryFilter, setFactoryFilter] = useState('ALL');
   const [vehicleFilter, setVehicleFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [originFilter, setOriginFilter] = useState<'ALL' | 'PLATAFORMA' | DataOriginSource>('ALL');
+  const [pendingOnly, setPendingOnly] = useState(false);
   const [sortField, setSortField] = useState<SortField>('departureDate');
   const [sortAsc, setSortAsc] = useState(false);
 
@@ -80,6 +89,11 @@ export function TripsHistoryPage({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const pendingTripsTotal = useMemo(
+    () => trips.filter((t) => t.isIncomplete || (t.importPendingFields?.length ?? 0) > 0).length,
+    [trips]
+  );
+
   const filteredTrips = useMemo(() => {
     const periodMatched = filterTripsByPeriod(trips, periodFilter, new Date(), true);
     const term = (search || globalSearch).trim().toLowerCase();
@@ -90,15 +104,28 @@ export function TripsHistoryPage({
         if (factoryFilter !== 'ALL' && t.factoryId !== factoryFilter) return false;
         if (vehicleFilter !== 'ALL' && t.vehicleId !== vehicleFilter) return false;
         if (statusFilter !== 'ALL' && t.status !== statusFilter) return false;
+        if (originFilter === 'PLATAFORMA' && t.dataOrigin === 'IMPORTACAO') return false;
+        if (
+          originFilter !== 'ALL' &&
+          originFilter !== 'PLATAFORMA' &&
+          (t.dataOrigin || 'MANUAL') !== originFilter
+        ) {
+          return false;
+        }
+        if (pendingOnly && !t.isIncomplete && (t.importPendingFields?.length ?? 0) === 0) {
+          return false;
+        }
         if (!term) return true;
         return (
           t.tripNumber.toLowerCase().includes(term) ||
           (Boolean(t.orderNumbers) && t.orderNumbers!.some((num) => num.toLowerCase().includes(term))) ||
+          (t.nfSaida ?? '').toLowerCase().includes(term) ||
+          (t.nfChegada ?? '').toLowerCase().includes(term) ||
           t.driverName.toLowerCase().includes(term) ||
           t.driverCode.toLowerCase().includes(term) ||
           t.factoryName.toLowerCase().includes(term) ||
           t.factoryCode.toLowerCase().includes(term) ||
-          t.vehiclePlate.toLowerCase().includes(term)
+          (t.vehiclePlate ?? '').toLowerCase().includes(term)
         );
       })
       .sort((a, b) => {
@@ -116,6 +143,8 @@ export function TripsHistoryPage({
     factoryFilter,
     vehicleFilter,
     statusFilter,
+    originFilter,
+    pendingOnly,
     sortField,
     sortAsc,
   ]);
@@ -154,7 +183,11 @@ export function TripsHistoryPage({
     { header: 'Motorista', accessor: (t: Trip) => t.driverName },
     { header: 'Cód. Fábrica', accessor: (t: Trip) => t.factoryCode },
     { header: 'Fábrica', accessor: (t: Trip) => `${t.factoryName}/${t.factoryUf}` },
-    { header: 'Veículo', accessor: (t: Trip) => t.vehiclePlate },
+    {
+      header: 'Veículo',
+      accessor: (t: Trip) =>
+        t.vehiclePlate && t.vehiclePlate !== 'PENDENTE' ? t.vehiclePlate : 'Pendente de veículo',
+    },
     { header: 'Chegada', accessor: (t: Trip) => formatDateTime(t.arrivalDate) },
     { header: 'Retorno', accessor: (t: Trip) => (t.returnDate ? formatDateTime(t.returnDate) : NOT_INFORMED_LABEL) },
     {
@@ -176,6 +209,12 @@ export function TripsHistoryPage({
       header: 'Duração',
       accessor: (t: Trip) => formatDurationHours(computeTripMetrics(t).totalCycleHours),
     },
+    {
+      header: 'Origem',
+      accessor: (t: Trip) => DATA_ORIGIN_META[t.dataOrigin || 'MANUAL'].shortLabel,
+    },
+    { header: 'NF Saída', accessor: (t: Trip) => t.nfSaida || '—' },
+    { header: 'NF Chegada', accessor: (t: Trip) => t.nfChegada || '—' },
     { header: 'Status', accessor: (t: Trip) => TRIP_STATUS_META[t.status].label },
   ];
 
@@ -248,94 +287,155 @@ export function TripsHistoryPage({
             <Printer className="h-3.5 w-3.5 text-slate-400" />
             Imprimir
           </button>
+          {isAdmin && onOpenImport && (
+            <button
+              type="button"
+              onClick={onOpenImport}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-gradient-to-r from-[#1D4ED8] to-[#06B6D4] hover:from-[#2563EB] hover:to-[#22D3EE] rounded-xl transition-all whitespace-nowrap cursor-pointer shadow-md"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Importar Planilha (Admin)
+            </button>
+          )}
         </div>
       </div>
 
       {/* Filters Toolbar */}
-      <div className="rounded-2xl surface-card p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 no-print">
-        <div className="relative">
-          <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={search}
+      <div className="rounded-2xl surface-card p-4 space-y-3 no-print">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
+          <div className="relative sm:col-span-2 lg:col-span-2">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Pedido, NF, motorista, placa..."
+              aria-label="Pesquisar histórico de viagens"
+              className="w-full rounded-xl bg-[#060E23] border border-blue-500/25 pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+            />
+          </div>
+
+          <select
+            aria-label="Filtrar por motorista"
+            value={driverFilter}
             onChange={(e) => {
-              setSearch(e.target.value);
+              setDriverFilter(e.target.value);
               setPage(1);
             }}
-            placeholder="Buscar pedido, motorista, placa..."
-            aria-label="Pesquisar histórico de viagens"
-            className="w-full rounded-xl bg-[#060E23] border border-blue-500/25 pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
-          />
+            className="rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          >
+            <option value="ALL" className="bg-[#08132B]">Todos os motoristas</option>
+            {drivers.map((d) => (
+              <option key={d.id} value={d.id} className="bg-[#08132B]">
+                {d.code} — {d.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por fábrica"
+            value={factoryFilter}
+            onChange={(e) => {
+              setFactoryFilter(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          >
+            <option value="ALL" className="bg-[#08132B]">Todas as fábricas</option>
+            {factories.map((f) => (
+              <option key={f.id} value={f.id} className="bg-[#08132B]">
+                {f.code} — {f.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por veículo"
+            value={vehicleFilter}
+            onChange={(e) => {
+              setVehicleFilter(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          >
+            <option value="ALL" className="bg-[#08132B]">Todos os veículos</option>
+            {vehicles.map((v) => (
+              <option key={v.id} value={v.id} className="bg-[#08132B]">
+                {v.plate}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          >
+            <option value="ALL" className="bg-[#08132B]">Todos os status</option>
+            {(Object.keys(TRIP_STATUS_META) as TripStatus[]).map((s) => (
+              <option key={s} value={s} className="bg-[#08132B]">
+                {TRIP_STATUS_META[s].label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por origem dos dados"
+            value={originFilter}
+            onChange={(e) => {
+              setOriginFilter(e.target.value as 'ALL' | 'PLATAFORMA' | DataOriginSource);
+              setPage(1);
+            }}
+            className="rounded-xl bg-[#060E23] border border-cyan-500/30 px-3 py-2 text-xs text-cyan-200 focus:border-cyan-400 focus:outline-none"
+          >
+            <option value="ALL" className="bg-[#08132B]">Todas as origens</option>
+            <option value="PLATAFORMA" className="bg-[#08132B]">Plataforma (Tempo Real + Manual)</option>
+            <option value="IMPORTACAO" className="bg-[#08132B]">Planilhas Importadas</option>
+            <option value="TEMPO_REAL" className="bg-[#08132B]">Tempo Real (Motorista)</option>
+            <option value="MANUAL" className="bg-[#08132B]">Lançamento Manual</option>
+          </select>
         </div>
 
-        <select
-          aria-label="Filtrar por motorista"
-          value={driverFilter}
-          onChange={(e) => {
-            setDriverFilter(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
-        >
-          <option value="ALL" className="bg-[#08132B]">Todos os motoristas</option>
-          {drivers.map((d) => (
-            <option key={d.id} value={d.id} className="bg-[#08132B]">
-              {d.code} — {d.name}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filtrar por fábrica"
-          value={factoryFilter}
-          onChange={(e) => {
-            setFactoryFilter(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
-        >
-          <option value="ALL" className="bg-[#08132B]">Todas as fábricas</option>
-          {factories.map((f) => (
-            <option key={f.id} value={f.id} className="bg-[#08132B]">
-              {f.code} — {f.name}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filtrar por veículo"
-          value={vehicleFilter}
-          onChange={(e) => {
-            setVehicleFilter(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
-        >
-          <option value="ALL" className="bg-[#08132B]">Todos os veículos</option>
-          {vehicles.map((v) => (
-            <option key={v.id} value={v.id} className="bg-[#08132B]">
-              {v.plate}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filtrar por status"
-          value={statusFilter}
-          onChange={(e) => {
-            setStatusFilter(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
-        >
-          <option value="ALL" className="bg-[#08132B]">Todos os status</option>
-          {(Object.keys(TRIP_STATUS_META) as TripStatus[]).map((s) => (
-            <option key={s} value={s} className="bg-[#08132B]">
-              {TRIP_STATUS_META[s].label}
-            </option>
-          ))}
-        </select>
+        {(pendingTripsTotal > 0 || pendingOnly) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-blue-500/15 text-xs">
+            <label className="inline-flex items-center gap-2 text-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pendingOnly}
+                onChange={(e) => {
+                  setPendingOnly(e.target.checked);
+                  setPage(1);
+                }}
+              />
+              <span>
+                Exibir apenas registros com pendências para ajuste ({pendingTripsTotal})
+              </span>
+            </label>
+          </div>
+        )}
       </div>
+
+      {filteredTrips.length === 0 && trips.length > 0 && periodFilter.preset !== 'all' && onShowAllPeriods && (
+        <div className="rounded-xl bg-cyan-500/10 border border-cyan-400/35 px-4 py-3 text-xs text-cyan-100 flex flex-wrap items-center justify-between gap-2 no-print">
+          <span>
+            Nenhuma viagem encontrada no filtro de período atual, mas existem <strong>{trips.length}</strong> registro(s) na base histórica.
+          </span>
+          <button
+            type="button"
+            onClick={onShowAllPeriods}
+            className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 font-semibold text-cyan-200 cursor-pointer"
+          >
+            Mostrar Todo o Período
+          </button>
+        </div>
+      )}
 
       {deleteError && (
         <div role="alert" className="rounded-xl bg-rose-500/15 border border-rose-400/35 px-4 py-3 text-sm text-rose-200">
@@ -448,6 +548,30 @@ export function TripsHistoryPage({
                                   {trip.endKm !== undefined ? ` → ${trip.endKm.toLocaleString('pt-BR')}` : ''}
                                 </span>
                               )}
+                              <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                {trip.dataOrigin && (
+                                  <span
+                                    className={`inline-flex px-1.5 py-0.5 rounded border text-[9px] font-semibold ${
+                                      trip.dataOrigin === 'IMPORTACAO'
+                                        ? 'bg-amber-500/15 text-amber-200 border-amber-400/35'
+                                        : trip.dataOrigin === 'TEMPO_REAL'
+                                        ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35'
+                                        : 'bg-blue-500/15 text-blue-200 border-blue-400/35'
+                                    }`}
+                                  >
+                                    {DATA_ORIGIN_META[trip.dataOrigin].shortLabel}
+                                  </span>
+                                )}
+                                {(trip.isIncomplete || (trip.importPendingFields?.length ?? 0) > 0) && (
+                                  <span
+                                    title={trip.importWarnings?.join(' · ') || 'Registro importado com pendência para revisar'}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border bg-amber-500/20 text-amber-300 border-amber-400/45 text-[9px] font-semibold"
+                                  >
+                                    <AlertTriangle className="h-2.5 w-2.5" />
+                                    Pendência
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           );
                         })()}
@@ -469,8 +593,14 @@ export function TripsHistoryPage({
                         <span className="font-mono text-slate-400 mr-1.5">{trip.factoryCode}</span>
                         <span>{trip.factoryName} ({trip.factoryUf})</span>
                       </td>
-                      <td className="py-3 px-2 font-mono font-medium text-cyan-300 whitespace-nowrap">
-                        {trip.vehiclePlate}
+                      <td className="py-3 px-2 font-mono font-medium whitespace-nowrap">
+                        {trip.vehiclePlate && trip.vehiclePlate !== 'PENDENTE' ? (
+                          <span className="text-cyan-300">{trip.vehiclePlate}</span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-amber-500/15 text-amber-300 border-amber-400/35 text-[10px] font-semibold">
+                            Pendente de veículo
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-2 font-mono tabular-nums text-slate-300 whitespace-nowrap text-[11px]">
                         {formatDateTime(trip.arrivalDate)}

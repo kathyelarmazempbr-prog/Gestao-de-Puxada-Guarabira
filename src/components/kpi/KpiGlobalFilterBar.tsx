@@ -1,7 +1,7 @@
 import { Filter, RotateCcw } from 'lucide-react';
 import type { Driver, Factory, PeriodPreset, Trip, Vehicle } from '../../types.ts';
-import { formatMonthLabel, getMonthKey, parseDateSafe, PERIOD_PRESET_LABELS } from '../../utils/analytics.ts';
-import type { KpiGlobalFilter } from '../../utils/kpiEngine.ts';
+import { formatMonthLabel, getMonthKey, getTripAnchorDate, parseDateSafe, PERIOD_PRESET_LABELS } from '../../utils/analytics.ts';
+import type { KpiGlobalFilter, KpiOriginFilter } from '../../utils/kpiEngine.ts';
 import { DEFAULT_KPI_GLOBAL_FILTER } from '../../utils/kpiEngine.ts';
 
 interface KpiGlobalFilterBarProps {
@@ -45,9 +45,10 @@ export function KpiGlobalFilterBar({
     monthSet.add(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`);
   }
   for (const t of trips) {
-    const dt = parseDateSafe(t.departureDate);
+    const anchor = getTripAnchorDate(t);
+    const dt = parseDateSafe(anchor);
     if (dt) yearSet.add(String(dt.getFullYear()));
-    const mk = getMonthKey(t.departureDate);
+    const mk = getMonthKey(anchor);
     if (mk) monthSet.add(mk);
   }
 
@@ -60,7 +61,8 @@ export function KpiGlobalFilterBar({
     value.year !== 'ALL' ||
     value.factoryId !== 'ALL' ||
     value.driverId !== 'ALL' ||
-    value.vehicleId !== 'ALL';
+    value.vehicleId !== 'ALL' ||
+    (value.originFilter ?? 'ALL') !== 'ALL';
 
   return (
     <div className="rounded-2xl surface-card p-4 space-y-3">
@@ -83,7 +85,7 @@ export function KpiGlobalFilterBar({
         )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2.5">
         <div>
           <label htmlFor="kpi-filter-period" className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
             Período
@@ -100,6 +102,7 @@ export function KpiGlobalFilterBar({
                   endDate: value.period.endDate,
                 },
                 monthKey: 'ALL',
+                year: 'ALL',
               })
             }
             className="w-full rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
@@ -124,6 +127,7 @@ export function KpiGlobalFilterBar({
               onChange({
                 ...value,
                 monthKey: mk,
+                year: mk !== 'ALL' ? 'ALL' : value.year,
                 period: mk !== 'ALL' ? { preset: 'all' } : value.period,
               });
             }}
@@ -150,6 +154,7 @@ export function KpiGlobalFilterBar({
               onChange({
                 ...value,
                 year: yr,
+                monthKey: yr !== 'ALL' ? 'ALL' : value.monthKey,
                 period: yr !== 'ALL' ? { preset: 'all' } : value.period,
               });
             }}
@@ -218,6 +223,24 @@ export function KpiGlobalFilterBar({
                 {v.plate}{v.model ? ` — ${v.model}` : ''}
               </option>
             ))}
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="kpi-filter-origin" className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+            Origem dos Dados
+          </label>
+          <select
+            id="kpi-filter-origin"
+            value={value.originFilter ?? 'ALL'}
+            onChange={(e) =>
+              onChange({ ...value, originFilter: e.target.value as KpiOriginFilter })
+            }
+            className="w-full rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          >
+            <option value="ALL" className="bg-[#08132B]">Todas as origens</option>
+            <option value="PLATAFORMA" className="bg-[#08132B]">Plataforma (Tempo Real + Manual)</option>
+            <option value="IMPORTACAO" className="bg-[#08132B]">Planilhas Importadas</option>
           </select>
         </div>
       </div>

@@ -17,18 +17,154 @@ export interface DateRange {
   end: Date | null;
 }
 
-export function parseDateSafe(value?: string | null): Date | null {
-  if (!value || typeof value !== 'string') return null;
+function excelSerialToDate(serial: number): Date | null {
+  if (!Number.isFinite(serial) || serial < 20000 || serial > 80000) return null;
+  const wholeDays = Math.floor(serial);
+  const fracDay = serial - wholeDays;
+  // Excel epoch (1899-12-30) in local calendar components
+  const baseUtcMs = Date.UTC(1899, 11, 30) + wholeDays * 86_400_000;
+  const utcDt = new Date(baseUtcMs);
+  const totalSeconds = Math.round(fracDay * 86_400);
+  const hh = Math.floor(totalSeconds / 3600) % 24;
+  const mm = Math.floor((totalSeconds % 3600) / 60);
+  const ss = totalSeconds % 60;
+  const localDt = new Date(
+    utcDt.getUTCFullYear(),
+    utcDt.getUTCMonth(),
+    utcDt.getUTCDate(),
+    hh,
+    mm,
+    ss,
+    0
+  );
+  return Number.isNaN(localDt.getTime()) ? null : localDt;
+}
+
+export function parseDateSafe(value?: unknown): Date | null {
+  if (value === null || value === undefined) return null;
+
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  if (typeof value === 'object') {
+    const obj = value as { toDate?: unknown; seconds?: unknown; nanoseconds?: unknown };
+    if (typeof obj.toDate === 'function') {
+      try {
+        const converted = (obj.toDate as () => Date)();
+        return converted instanceof Date && !Number.isNaN(converted.getTime()) ? converted : null;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      const ms = obj.seconds * 1000 + (typeof obj.nanoseconds === 'number' ? obj.nanoseconds / 1e6 : 0);
+      const dt = new Date(ms);
+      return Number.isNaN(dt.getTime()) ? null : dt;
+    }
+    return null;
+  }
+
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return null;
+    if (value >= 20000 && value <= 80000) {
+      return excelSerialToDate(value);
+    }
+    if (value > 1e10) {
+      const dt = new Date(value);
+      return Number.isNaN(dt.getTime()) ? null : dt;
+    }
+    return null;
+  }
+
+  if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
+
+  // Numeric string representing Excel serial date (e.g. "46346" or "46346.625")
+  if (/^\d{5}(?:\.\d+)?$/.test(trimmed)) {
+    const serial = Number(trimmed);
+    const excelDt = excelSerialToDate(serial);
+    if (excelDt) return excelDt;
+  }
+
   // If YYYY-MM-DD only, interpret as local midnight to avoid UTC off-by-one day shift
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     const [y, m, d] = trimmed.split('-').map(Number);
     const dt = new Date(y, m - 1, d, 0, 0, 0, 0);
     return Number.isNaN(dt.getTime()) ? null : dt;
   }
+
+  // YYYY-MM-DD HH:mm[:ss] (without timezone) -> local time
+  const isoLocalMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (isoLocalMatch) {
+    const [, y, m, d, hh, mm, ss = '0'] = isoLocalMatch;
+    const dt = new Date(Number(y), Number(m) - 1, Number(d), Number(hh), Number(mm), Number(ss), 0);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+
+  // Brazilian DD/MM/YYYY [HH:mm[:ss]]
+  const brMatch = trimmed.match(
+    /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(?:[T ,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/
+  );
+  if (brMatch) {
+    const day = Number(brMatch[1]);
+    const month = Number(brMatch[2]);
+    let year = Number(brMatch[3]);
+    if (year < 100) year += 2000;
+    const hh = Number(brMatch[4] ?? 0);
+    const mm = Number(brMatch[5] ?? 0);
+    const ss = Number(brMatch[6] ?? 0);
+    const dt = new Date(year, month - 1, day, hh, mm, ss, 0);
+    if (
+      !Number.isNaN(dt.getTime()) &&
+      dt.getFullYear() === year &&
+      dt.getMonth() === month - 1 &&
+      dt.getDate() === day
+    ) {
+      return dt;
+    }
+    return null;
+  }
+
   const dt = new Date(trimmed);
   return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
+export function parseNumericKm(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  if (typeof value !== 'string') return null;
+  const cleaned = value.trim().replace(/km/gi, '').trim();
+  if (!cleaned) return null;
+  // Normalize Brazilian formatting like "697.341" or "697.341,5" or "356,5"
+  let normalized = cleaned.replace(/\s+/g, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(normalized)) {
+    normalized = normalized.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d+,\d+$/.test(normalized)) {
+    normalized = normalized.replace(',', '.');
+  } else if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(normalized)) {
+    normalized = normalized.replace(/,/g, '');
+  }
+  const num = Number(normalized);
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
+export function getTripAnchorDate(trip: Partial<Trip>): string | undefined {
+  const candidates = [
+    trip.departureDate,
+    trip.puxadaDate,
+    trip.arrivalDate,
+    trip.returnDate,
+    trip.endDate,
+    trip.scheduledDate,
+    trip.createdAt,
+  ];
+  for (const cand of candidates) {
+    if (cand && parseDateSafe(cand)) return cand;
+  }
+  return trip.departureDate || undefined;
 }
 
 export function startOfDay(date: Date): Date {
@@ -113,7 +249,7 @@ export const PERIOD_PRESET_LABELS: Record<PeriodPreset, string> = {
   custom: 'Período personalizado',
 };
 
-export function isDateInRange(dateValue: string | undefined | null, range: DateRange): boolean {
+export function isDateInRange(dateValue: unknown, range: DateRange): boolean {
   const dt = parseDateSafe(dateValue);
   if (!dt) return false;
   if (range.start && dt < range.start) return false;
@@ -121,8 +257,14 @@ export function isDateInRange(dateValue: string | undefined | null, range: DateR
   return true;
 }
 
-export function isTripRealized(trip: Pick<Trip, 'status'>): boolean {
-  return trip.status === 'CONCLUIDA';
+export function isTripRealized(
+  trip: Partial<Pick<Trip, 'status' | 'dataOrigin' | 'returnDate' | 'endDate'>>
+): boolean {
+  if (trip.status === 'CANCELADA') return false;
+  if (trip.status === 'CONCLUIDA') return true;
+  // Historical or imported trips with dealership return recorded count as concluded
+  // even when administrative/scheduling workflow fields were not used.
+  return Boolean(parseDateSafe(trip.returnDate) || parseDateSafe(trip.endDate));
 }
 
 export function isTripInProgressStatus(trip: Pick<Trip, 'status'>): boolean {
@@ -143,7 +285,7 @@ export function filterTripsByPeriod(
   const range = getPeriodRange(filter, referenceDate);
   return trips.filter((trip) => {
     if (!includeCancelled && trip.status === 'CANCELADA') return false;
-    return isDateInRange(trip.departureDate, range);
+    return isDateInRange(getTripAnchorDate(trip), range);
   });
 }
 
@@ -155,7 +297,7 @@ export function filterRealizedTripsByPeriod(
   const range = getPeriodRange(filter, referenceDate);
   return trips.filter((trip) => {
     if (!isTripRealized(trip)) return false;
-    return isDateInRange(trip.departureDate, range);
+    return isDateInRange(getTripAnchorDate(trip), range);
   });
 }
 
@@ -197,16 +339,13 @@ export function computeTripMetrics(trip: Trip): TripCalculatedMetrics {
   }
 
   let kmDriven: number | null = null;
-  if (typeof trip.kmDriven === 'number' && Number.isFinite(trip.kmDriven) && trip.kmDriven >= 0) {
-    kmDriven = Math.round(trip.kmDriven);
-  } else if (
-    typeof trip.startKm === 'number' &&
-    typeof trip.endKm === 'number' &&
-    Number.isFinite(trip.startKm) &&
-    Number.isFinite(trip.endKm) &&
-    trip.endKm >= trip.startKm
-  ) {
-    kmDriven = Math.round(trip.endKm - trip.startKm);
+  const directKm = parseNumericKm(trip.kmDriven);
+  const startKm = parseNumericKm(trip.startKm);
+  const endKm = parseNumericKm(trip.endKm);
+  if (directKm !== null) {
+    kmDriven = Math.round(directKm);
+  } else if (startKm !== null && endKm !== null && endKm >= startKm) {
+    kmDriven = Math.round(endKm - startKm);
   }
 
   return {
@@ -226,7 +365,7 @@ export function formatDurationHours(hours: number | null): string {
   return `${wholeHours}h ${String(mins).padStart(2, '0')}m`;
 }
 
-export function getMonthKey(dateStr: string): string | null {
+export function getMonthKey(dateStr: unknown): string | null {
   const dt = parseDateSafe(dateStr);
   if (!dt) return null;
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;

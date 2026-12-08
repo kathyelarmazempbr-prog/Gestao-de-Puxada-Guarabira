@@ -4162,10 +4162,14 @@ async function startServer(): Promise<void> {
                 updatedCount += 1;
               }
             } else {
+              const resolvedOrderNum = mv.orderNumber ? mv.orderNumber.toUpperCase() : `PB-${Math.floor(1000 + Math.random() * 9000)}`;
+              const sourceFileName = typeof (mv as Record<string, unknown>).__sourceFileName === 'string' ? String((mv as Record<string, unknown>).__sourceFileName) : fileName;
+              const originalRowIndex = typeof (mv as Record<string, unknown>).__originalRowIndex === 'number' ? Number((mv as Record<string, unknown>).__originalRowIndex) : undefined;
+
               const newTrip: Trip = {
                 id: `trip-${crypto.randomUUID()}`,
-                tripNumber: mv.orderNumber.toUpperCase(),
-                orderNumbers: [mv.orderNumber.toUpperCase()],
+                tripNumber: resolvedOrderNum,
+                orderNumbers: [resolvedOrderNum],
                 scheduledDate: depDate.slice(0, 10),
                 puxadaDate: depDate.slice(0, 10),
                 driverId: drv.id,
@@ -4184,15 +4188,17 @@ async function startServer(): Promise<void> {
                 factoryDepartureDate: facDepDate,
                 unloadingEndDate: facDepDate,
                 returnDate: retDate,
-                endDate: retDate,
+                endDate: retDate || depDate,
                 startKm,
                 endKm,
                 kmDriven,
-                status,
-                notes: mv.notes || undefined,
+                status: 'CONCLUIDA',
+                notes: mv.notes || (mv.orderNumber ? undefined : 'Importado com dados parciais - necessita revisão'),
                 originSource: 'ADMIN',
                 dataOrigin: 'IMPORTACAO',
                 importBatchId: batchId,
+                sourceFileName,
+                originalRowIndex,
                 createdBy: req.authUser!.id,
                 createdByName: req.authUser!.name,
                 createdAt: now,

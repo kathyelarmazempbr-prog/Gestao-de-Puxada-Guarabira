@@ -26,6 +26,7 @@ import type {
   Vehicle,
   VehicleLastKmSummary,
 } from '../types.ts';
+import type { ParsedInputsMetadata } from '../utils/importParser.ts';
 import type { ImportPreviewReport } from '../utils/logisticsModules.ts';
 import type { OfflineQueuedAction } from '../utils/offlineQueue.ts';
 import type { ScheduleConflictItem, ScheduleConflictReport } from '../utils/scheduling.ts';
@@ -418,6 +419,7 @@ export const api = {
     rows: Array<Record<string, unknown>>;
     mapping: Record<string, string>;
     allowOverwriteRealtime?: boolean;
+    auxInputs?: ParsedInputsMetadata;
   }) =>
     firebaseAdapter.previewImport(payload),
 
@@ -427,6 +429,8 @@ export const api = {
     rows: Array<Record<string, unknown>>;
     mapping: Record<string, string>;
     allowOverwriteRealtime?: boolean;
+    auxInputs?: ParsedInputsMetadata;
+    sheetsProcessed?: string[];
   }) =>
     firebaseAdapter.commitImport(payload),
 

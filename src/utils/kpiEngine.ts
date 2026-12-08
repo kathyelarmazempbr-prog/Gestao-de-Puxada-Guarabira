@@ -1,3 +1,4 @@
+import { INITIAL_KPI_DEFINITIONS } from '../constants/defaultSettings.ts';
 import type {
   Driver,
   Factory,
@@ -17,6 +18,7 @@ import {
   formatMonthLabel,
   getMonthKey,
   getPeriodRange,
+  getTripAnchorDate,
   INSUFFICIENT_DATA_LABEL,
   isTripRealized,
   parseDateSafe,
@@ -43,6 +45,8 @@ export const REQUIRED_FIELD_LABELS: Record<TripRequiredFieldKey, string> = {
   kmDriven: 'Quilometragem (KM inicial/final ou KM percorridos)',
 };
 
+export type KpiOriginFilter = 'ALL' | 'PLATAFORMA' | 'IMPORTACAO';
+
 export interface KpiGlobalFilter {
   period: PeriodFilter;
   monthKey: string; // 'ALL' or 'YYYY-MM'
@@ -50,6 +54,7 @@ export interface KpiGlobalFilter {
   factoryId: string; // 'ALL' or factory.id
   driverId: string;  // 'ALL' or driver.id
   vehicleId: string; // 'ALL' or vehicle.id
+  originFilter?: KpiOriginFilter;
 }
 
 export const DEFAULT_KPI_GLOBAL_FILTER: KpiGlobalFilter = {
@@ -59,6 +64,7 @@ export const DEFAULT_KPI_GLOBAL_FILTER: KpiGlobalFilter = {
   factoryId: 'ALL',
   driverId: 'ALL',
   vehicleId: 'ALL',
+  originFilter: 'ALL',
 };
 
 export interface KpiAggregateResult {
@@ -275,15 +281,80 @@ export function aggregateKpi(trips: Trip[], def: KpiDefinition): KpiAggregateRes
   };
 }
 
+export interface KpiEntityLookup {
+  factories?: Factory[];
+  drivers?: Driver[];
+  vehicles?: Vehicle[];
+}
+
+function normalizeCodeToken(raw: string | undefined | null): string {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/^0+/, '');
+}
+
+function normalizePlateToken(raw: string | undefined | null): string {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+export function matchesFactoryEntity(
+  trip: Trip,
+  factoryId: string,
+  factories?: Factory[]
+): boolean {
+  if (!factoryId || factoryId === 'ALL') return true;
+  if (trip.factoryId === factoryId) return true;
+  const target = factories?.find((f) => f.id === factoryId);
+  const targetCode = normalizeCodeToken(target?.code ?? factoryId);
+  const tripCode = normalizeCodeToken(trip.factoryCode);
+  const tripIdCode = normalizeCodeToken(trip.factoryId);
+  return Boolean(targetCode && (tripCode === targetCode || tripIdCode === targetCode));
+}
+
+export function matchesDriverEntity(
+  trip: Trip,
+  driverId: string,
+  drivers?: Driver[]
+): boolean {
+  if (!driverId || driverId === 'ALL') return true;
+  if (trip.driverId === driverId) return true;
+  const target = drivers?.find((d) => d.id === driverId);
+  const targetCode = normalizeCodeToken(target?.code ?? driverId.replace(/^drv-/i, ''));
+  const tripCode = normalizeCodeToken(trip.driverCode);
+  const tripIdCode = normalizeCodeToken(trip.driverId?.replace(/^drv-/i, ''));
+  return Boolean(targetCode && (tripCode === targetCode || tripIdCode === targetCode));
+}
+
+export function matchesVehicleEntity(
+  trip: Trip,
+  vehicleId: string,
+  vehicles?: Vehicle[]
+): boolean {
+  if (!vehicleId || vehicleId === 'ALL') return true;
+  if (trip.vehicleId === vehicleId) return true;
+  const target = vehicles?.find((v) => v.id === vehicleId);
+  const targetPlate = normalizePlateToken(target?.plate ?? vehicleId.replace(/^veh-/i, ''));
+  const tripPlate = normalizePlateToken(trip.vehiclePlate);
+  const tripIdPlate = normalizePlateToken(trip.vehicleId?.replace(/^veh-/i, ''));
+  return Boolean(targetPlate && (tripPlate === targetPlate || tripIdPlate === targetPlate));
+}
+
 export function filterTripsByEntity(
   trips: Trip[],
-  filter: Pick<KpiGlobalFilter, 'factoryId' | 'driverId' | 'vehicleId'>
+  filter: Pick<KpiGlobalFilter, 'factoryId' | 'driverId' | 'vehicleId' | 'originFilter'>,
+  entityLookup?: KpiEntityLookup
 ): Trip[] {
   return trips.filter((t) => {
     if (!isTripRealized(t)) return false;
-    if (filter.factoryId !== 'ALL' && t.factoryId !== filter.factoryId) return false;
-    if (filter.driverId !== 'ALL' && t.driverId !== filter.driverId) return false;
-    if (filter.vehicleId !== 'ALL' && t.vehicleId !== filter.vehicleId) return false;
+    if (!matchesFactoryEntity(t, filter.factoryId, entityLookup?.factories)) return false;
+    if (!matchesDriverEntity(t, filter.driverId, entityLookup?.drivers)) return false;
+    if (!matchesVehicleEntity(t, filter.vehicleId, entityLookup?.vehicles)) return false;
+    if (filter.originFilter === 'IMPORTACAO' && t.dataOrigin !== 'IMPORTACAO') return false;
+    if (filter.originFilter === 'PLATAFORMA' && t.dataOrigin === 'IMPORTACAO') return false;
     return true;
   });
 }
@@ -291,18 +362,20 @@ export function filterTripsByEntity(
 export function filterTripsForKpis(
   trips: Trip[],
   filter: KpiGlobalFilter,
-  referenceDate = new Date()
+  referenceDate = new Date(),
+  entityLookup?: KpiEntityLookup
 ): Trip[] {
-  const entityFiltered = filterTripsByEntity(trips, filter);
+  const entityFiltered = filterTripsByEntity(trips, filter, entityLookup);
   const periodFiltered = filterRealizedTripsByPeriod(entityFiltered, filter.period, referenceDate);
 
   return periodFiltered.filter((trip) => {
+    const anchor = getTripAnchorDate(trip);
     if (filter.year !== 'ALL') {
-      const dt = parseDateSafe(trip.departureDate);
+      const dt = parseDateSafe(anchor);
       if (!dt || String(dt.getFullYear()) !== filter.year) return false;
     }
     if (filter.monthKey !== 'ALL') {
-      const mKey = getMonthKey(trip.departureDate);
+      const mKey = getMonthKey(anchor);
       if (mKey !== filter.monthKey) return false;
     }
     return true;
@@ -453,6 +526,7 @@ export function evaluateKpiDelta(
 }
 
 export function getDefinitionByCode(definitions: KpiDefinition[], code: KpiCode): KpiDefinition {
+  const defaultDef = INITIAL_KPI_DEFINITIONS.find((d) => d.code === code);
   const found = definitions.find((d) => d.code === code);
   if (found) {
     if (found.code === 'TMC' && (found.name === 'Tempo Médio de Ciclo' || found.formulaLabel?.includes('Chegada à Revenda'))) {
@@ -465,7 +539,15 @@ export function getDefinitionByCode(definitions: KpiDefinition[], code: KpiCode)
         endEvent: 'factoryDepartureDate',
       };
     }
-    return found;
+    return {
+      ...found,
+      startEvent: found.startEvent || defaultDef?.startEvent,
+      endEvent: found.endEvent || defaultDef?.endEvent,
+      formulaLabel: found.formulaLabel || defaultDef?.formulaLabel || '',
+    };
+  }
+  if (defaultDef) {
+    return { ...defaultDef };
   }
   return {
     code,
@@ -488,18 +570,21 @@ export function getDefinitionByCode(definitions: KpiDefinition[], code: KpiCode)
 export function computeKpiMonthlySeries(
   trips: Trip[],
   definitions: KpiDefinition[],
-  entityFilter: Pick<KpiGlobalFilter, 'factoryId' | 'driverId' | 'vehicleId'> = {
+  entityFilter: Pick<KpiGlobalFilter, 'factoryId' | 'driverId' | 'vehicleId' | 'originFilter'> = {
     factoryId: 'ALL',
     driverId: 'ALL',
     vehicleId: 'ALL',
+    originFilter: 'ALL',
   },
   monthsBack = 6,
   referenceDate = new Date(),
-  yearFilter = 'ALL'
+  yearFilter = 'ALL',
+  entityLookup?: KpiEntityLookup,
+  anchorMonthKey = 'ALL'
 ): KpiMonthlyPoint[] {
-  const entityTrips = filterTripsByEntity(trips, entityFilter).filter((t) => {
+  const entityTrips = filterTripsByEntity(trips, entityFilter, entityLookup).filter((t) => {
     if (yearFilter !== 'ALL') {
-      const dt = parseDateSafe(t.departureDate);
+      const dt = parseDateSafe(getTripAnchorDate(t));
       if (!dt || String(dt.getFullYear()) !== yearFilter) return false;
     }
     return true;
@@ -511,13 +596,30 @@ export function computeKpiMonthlySeries(
       keysSet.add(`${yearFilter}-${String(m).padStart(2, '0')}`);
     }
   } else {
+    let effectiveRef = new Date(referenceDate);
+    let customAnchorOutsideWindow = false;
+    if (anchorMonthKey !== 'ALL') {
+      const [ay, am] = anchorMonthKey.split('-').map(Number);
+      if (ay && am) {
+        const anchorDt = new Date(ay, am - 1, 1);
+        const windowStart = new Date(referenceDate.getFullYear(), referenceDate.getMonth() - (monthsBack - 1), 1);
+        const windowEnd = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 1);
+        if (anchorDt < windowStart || anchorDt > windowEnd) {
+          effectiveRef = anchorDt;
+          customAnchorOutsideWindow = true;
+        }
+      }
+    }
+
     for (let i = monthsBack - 1; i >= 0; i--) {
-      const dt = new Date(referenceDate.getFullYear(), referenceDate.getMonth() - i, 1);
+      const dt = new Date(effectiveRef.getFullYear(), effectiveRef.getMonth() - i, 1);
       keysSet.add(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`);
     }
-    for (const t of entityTrips) {
-      const k = getMonthKey(t.departureDate);
-      if (k) keysSet.add(k);
+    if (!customAnchorOutsideWindow) {
+      for (const t of entityTrips) {
+        const k = getMonthKey(getTripAnchorDate(t));
+        if (k) keysSet.add(k);
+      }
     }
   }
 
@@ -531,7 +633,7 @@ export function computeKpiMonthlySeries(
   const slicedKeys = yearFilter !== 'ALL' ? sortedKeys : sortedKeys.slice(-Math.max(monthsBack, 6));
 
   return slicedKeys.map((monthKey) => {
-    const monthTrips = entityTrips.filter((t) => getMonthKey(t.departureDate) === monthKey);
+    const monthTrips = entityTrips.filter((t) => getMonthKey(getTripAnchorDate(t)) === monthKey);
     return {
       monthKey,
       label: formatMonthLabel(monthKey),
@@ -549,12 +651,30 @@ export function computeKpiDashboardCards(
   trips: Trip[],
   definitions: KpiDefinition[],
   filter: KpiGlobalFilter,
-  referenceDate = new Date()
+  referenceDate = new Date(),
+  entityLookup?: KpiEntityLookup
 ): KpiCardSnapshot[] {
-  const currentTrips = filterTripsForKpis(trips, filter, referenceDate);
+  const currentTrips = filterTripsForKpis(trips, filter, referenceDate, entityLookup);
   const prevDescriptor = derivePreviousGlobalFilter(filter, referenceDate);
-  const prevTrips = prevDescriptor ? filterTripsForKpis(trips, prevDescriptor.filter, referenceDate) : null;
-  const monthlySeries = computeKpiMonthlySeries(trips, definitions, filter, 6, referenceDate, filter.year);
+  const prevTrips = prevDescriptor ? filterTripsForKpis(trips, prevDescriptor.filter, referenceDate, entityLookup) : null;
+  const effectiveYear =
+    filter.year !== 'ALL'
+      ? filter.year
+      : filter.period.preset === 'lastYear'
+      ? String(referenceDate.getFullYear() - 1)
+      : filter.period.preset === 'thisYear'
+      ? String(referenceDate.getFullYear())
+      : 'ALL';
+  const monthlySeries = computeKpiMonthlySeries(
+    trips,
+    definitions,
+    filter,
+    6,
+    referenceDate,
+    effectiveYear,
+    entityLookup,
+    filter.monthKey
+  );
 
   const orderedCodes: KpiCode[] = ['TMA', 'TMV', 'TMC', 'TME', 'KM'];
   return orderedCodes.map((code) => {
@@ -585,9 +705,11 @@ export function computeFactoryKpiRows(
   trips: Trip[],
   definitions: KpiDefinition[],
   filter: KpiGlobalFilter,
-  referenceDate = new Date()
+  referenceDate = new Date(),
+  entityLookup?: KpiEntityLookup
 ): FactoryKpiRow[] {
-  const filtered = filterTripsForKpis(trips, filter, referenceDate);
+  const lookup: KpiEntityLookup = { factories, ...entityLookup };
+  const filtered = filterTripsForKpis(trips, filter, referenceDate, lookup);
   const tmaDef = getDefinitionByCode(definitions, 'TMA');
   const tmvDef = getDefinitionByCode(definitions, 'TMV');
   const tmcDef = getDefinitionByCode(definitions, 'TMC');
@@ -597,7 +719,7 @@ export function computeFactoryKpiRows(
   return factories
     .filter((f) => filter.factoryId === 'ALL' || f.id === filter.factoryId)
     .map((factory) => {
-      const facTrips = filtered.filter((t) => t.factoryId === factory.id);
+      const facTrips = filtered.filter((t) => matchesFactoryEntity(t, factory.id, factories));
       const kmAgg = aggregateKpi(facTrips, kmDef);
       return {
         factory,
@@ -614,7 +736,9 @@ export function computeFactoryKpiRows(
           { ...filter, factoryId: factory.id },
           6,
           referenceDate,
-          filter.year
+          filter.year,
+          lookup,
+          filter.monthKey
         ),
       };
     })
@@ -627,9 +751,11 @@ export function computeDriverKpiRows(
   trips: Trip[],
   definitions: KpiDefinition[],
   filter: KpiGlobalFilter,
-  referenceDate = new Date()
+  referenceDate = new Date(),
+  entityLookup?: KpiEntityLookup
 ): DriverKpiRow[] {
-  const filtered = filterTripsForKpis(trips, filter, referenceDate);
+  const lookup: KpiEntityLookup = { drivers, factories, ...entityLookup };
+  const filtered = filterTripsForKpis(trips, filter, referenceDate, lookup);
   const tmaDef = getDefinitionByCode(definitions, 'TMA');
   const tmvDef = getDefinitionByCode(definitions, 'TMV');
   const tmcDef = getDefinitionByCode(definitions, 'TMC');
@@ -639,7 +765,7 @@ export function computeDriverKpiRows(
   return drivers
     .filter((d) => filter.driverId === 'ALL' || d.id === filter.driverId)
     .map((driver) => {
-      const drvTrips = filtered.filter((t) => t.driverId === driver.id);
+      const drvTrips = filtered.filter((t) => matchesDriverEntity(t, driver.id, drivers));
       const kmAgg = aggregateKpi(drvTrips, kmDef);
       const tripsByFactory = factories
         .map((f) => ({
@@ -647,7 +773,7 @@ export function computeDriverKpiRows(
           code: f.code,
           name: f.name,
           uf: f.uf,
-          count: drvTrips.filter((t) => t.factoryId === f.id).length,
+          count: drvTrips.filter((t) => matchesFactoryEntity(t, f.id, factories)).length,
         }))
         .filter((x) => x.count > 0)
         .sort((a, b) => b.count - a.count);
@@ -668,7 +794,9 @@ export function computeDriverKpiRows(
           { ...filter, driverId: driver.id },
           6,
           referenceDate,
-          filter.year
+          filter.year,
+          lookup,
+          filter.monthKey
         ),
       };
     })
@@ -680,9 +808,11 @@ export function computeVehicleKpiRows(
   trips: Trip[],
   definitions: KpiDefinition[],
   filter: KpiGlobalFilter,
-  referenceDate = new Date()
+  referenceDate = new Date(),
+  entityLookup?: KpiEntityLookup
 ): VehicleKpiRow[] {
-  const filtered = filterTripsForKpis(trips, filter, referenceDate);
+  const lookup: KpiEntityLookup = { vehicles, ...entityLookup };
+  const filtered = filterTripsForKpis(trips, filter, referenceDate, lookup);
   const tmaDef = getDefinitionByCode(definitions, 'TMA');
   const tmvDef = getDefinitionByCode(definitions, 'TMV');
   const tmcDef = getDefinitionByCode(definitions, 'TMC');
@@ -692,30 +822,32 @@ export function computeVehicleKpiRows(
   return vehicles
     .filter((v) => filter.vehicleId === 'ALL' || v.id === filter.vehicleId)
     .map((vehicle) => {
-      const vehTrips = filtered.filter((t) => t.vehicleId === vehicle.id);
+      const vehTrips = filtered.filter((t) => matchesVehicleEntity(t, vehicle.id, vehicles));
       const kmAgg = aggregateKpi(vehTrips, kmDef);
 
       const facMap = new Map<string, { factoryId: string; code: string; name: string; uf: string; count: number }>();
       const drvMap = new Map<string, { driverId: string; code: string; name: string; count: number }>();
       for (const t of vehTrips) {
-        const fItem = facMap.get(t.factoryId) ?? {
-          factoryId: t.factoryId,
+        const fKey = t.factoryId || t.factoryCode;
+        const fItem = facMap.get(fKey) ?? {
+          factoryId: fKey,
           code: t.factoryCode,
           name: t.factoryName,
           uf: t.factoryUf,
           count: 0,
         };
         fItem.count += 1;
-        facMap.set(t.factoryId, fItem);
+        facMap.set(fKey, fItem);
 
-        const dItem = drvMap.get(t.driverId) ?? {
-          driverId: t.driverId,
+        const dKey = t.driverId || t.driverCode;
+        const dItem = drvMap.get(dKey) ?? {
+          driverId: dKey,
           code: t.driverCode,
           name: t.driverName,
           count: 0,
         };
         dItem.count += 1;
-        drvMap.set(t.driverId, dItem);
+        drvMap.set(dKey, dItem);
       }
 
       return {
@@ -735,7 +867,9 @@ export function computeVehicleKpiRows(
           { ...filter, vehicleId: vehicle.id },
           6,
           referenceDate,
-          filter.year
+          filter.year,
+          lookup,
+          filter.monthKey
         ),
       };
     })
@@ -747,13 +881,15 @@ export function computeWaitHotspots(
   trips: Trip[],
   tmeDef: KpiDefinition,
   filter: KpiGlobalFilter,
-  referenceDate = new Date()
+  referenceDate = new Date(),
+  entityLookup?: KpiEntityLookup
 ): WaitHotspot[] {
-  const filtered = filterTripsForKpis(trips, filter, referenceDate);
+  const lookup: KpiEntityLookup = { factories, ...entityLookup };
+  const filtered = filterTripsForKpis(trips, filter, referenceDate, lookup);
   const spots: WaitHotspot[] = [];
 
   for (const factory of factories) {
-    const facTrips = filtered.filter((t) => t.factoryId === factory.id);
+    const facTrips = filtered.filter((t) => matchesFactoryEntity(t, factory.id, factories));
     if (facTrips.length === 0) continue;
     const agg = aggregateKpi(facTrips, tmeDef);
     if (agg.value !== null && agg.consideredCount > 0) {
@@ -780,13 +916,15 @@ export function computeDynamicRankings(
   filter: KpiGlobalFilter,
   minTripsThreshold = 1,
   order: 'BEST' | 'WORST' = 'BEST',
-  referenceDate = new Date()
+  referenceDate = new Date(),
+  entityLookup?: KpiEntityLookup
 ): DynamicRankingRow[] {
-  const filtered = filterTripsForKpis(trips, filter, referenceDate);
+  const lookup: KpiEntityLookup = { drivers, ...entityLookup };
+  const filtered = filterTripsForKpis(trips, filter, referenceDate, lookup);
   const def = metric === 'VIAGENS' ? null : getDefinitionByCode(definitions, metric);
 
   const rows: DynamicRankingRow[] = drivers.map((driver) => {
-    const drvTrips = filtered.filter((t) => t.driverId === driver.id);
+    const drvTrips = filtered.filter((t) => matchesDriverEntity(t, driver.id, drivers));
     if (metric === 'VIAGENS' || !def) {
       return {
         rank: 0,
@@ -841,22 +979,26 @@ export function compareKpiPeriods(
   periodB: PeriodFilter,
   periodALabel: string,
   periodBLabel: string,
-  entityFilter: Pick<KpiGlobalFilter, 'factoryId' | 'driverId' | 'vehicleId'> = {
+  entityFilter: Pick<KpiGlobalFilter, 'factoryId' | 'driverId' | 'vehicleId' | 'originFilter'> = {
     factoryId: 'ALL',
     driverId: 'ALL',
     vehicleId: 'ALL',
+    originFilter: 'ALL',
   },
-  referenceDate = new Date()
+  referenceDate = new Date(),
+  entityLookup?: KpiEntityLookup
 ): KpiPeriodComparisonReport {
   const tripsA = filterTripsForKpis(
     trips,
     { ...entityFilter, period: periodA, monthKey: 'ALL', year: 'ALL' },
-    referenceDate
+    referenceDate,
+    entityLookup
   );
   const tripsB = filterTripsForKpis(
     trips,
     { ...entityFilter, period: periodB, monthKey: 'ALL', year: 'ALL' },
-    referenceDate
+    referenceDate,
+    entityLookup
   );
 
   const codes: KpiCode[] = ['TMA', 'TMV', 'TMC', 'TME', 'KM'];

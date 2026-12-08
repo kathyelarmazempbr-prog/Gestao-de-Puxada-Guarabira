@@ -168,7 +168,7 @@ export function LiveOperationsPage({
           t.driverCode.toLowerCase().includes(term) ||
           t.factoryName.toLowerCase().includes(term) ||
           t.factoryCode.toLowerCase().includes(term) ||
-          t.vehiclePlate.toLowerCase().includes(term)
+          (t.vehiclePlate ?? '').toLowerCase().includes(term)
         );
       })
       .sort((a, b) => {
@@ -600,7 +600,7 @@ export function LiveOperationsPage({
                           </span>
                         </td>
                         <td className="py-3.5 px-3 font-mono font-semibold text-cyan-300 whitespace-nowrap">
-                          {trip.vehiclePlate}
+                          {trip.vehiclePlate || 'Pendente'}
                         </td>
                         <td className="py-3.5 px-3">
                           <div className="flex flex-col gap-1.5">

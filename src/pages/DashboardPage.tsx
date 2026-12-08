@@ -188,15 +188,18 @@ export function DashboardPage({
 
   // Filters state
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [originFilter, setOriginFilter] = useState<'ALL' | 'PLATAFORMA' | 'IMPORTACAO'>('ALL');
   const [driverFilter, setDriverFilter] = useState<string>('ALL');
   const [factoryFilter, setFactoryFilter] = useState<string>('ALL');
   const [vehicleFilter, setVehicleFilter] = useState<string>('ALL');
 
   const nowMs = useMemo(() => Date.now(), []);
 
-  // Filter trips by entity scope and status
+  // Filter trips by entity scope, origin and status
   const scopedTrips = useMemo(() => {
     const entityScoped = trips.filter((t) => {
+      if (originFilter === 'IMPORTACAO' && t.dataOrigin !== 'IMPORTACAO') return false;
+      if (originFilter === 'PLATAFORMA' && t.dataOrigin === 'IMPORTACAO') return false;
       if (driverFilter !== 'ALL' && t.driverId !== driverFilter) return false;
       if (factoryFilter !== 'ALL' && t.factoryId !== factoryFilter) return false;
       if (vehicleFilter !== 'ALL' && t.vehicleId !== vehicleFilter) return false;
@@ -211,7 +214,7 @@ export function DashboardPage({
       return entityScoped.filter((t) => isTripActive(t) && !isTripDelayed(t, nowMs, delayAlertHours));
     }
     return filterTripsByStatusCategory(entityScoped, statusFilter);
-  }, [trips, driverFilter, factoryFilter, vehicleFilter, statusFilter, nowMs, delayAlertHours]);
+  }, [trips, originFilter, driverFilter, factoryFilter, vehicleFilter, statusFilter, nowMs, delayAlertHours]);
 
   const scopedMileageLogs = useMemo(() => {
     return mileageLogs.filter((m) => {
@@ -433,6 +436,7 @@ export function DashboardPage({
 
   const hasActiveFilters =
     statusFilter !== 'ALL' ||
+    originFilter !== 'ALL' ||
     driverFilter !== 'ALL' ||
     factoryFilter !== 'ALL' ||
     vehicleFilter !== 'ALL';
@@ -564,6 +568,18 @@ export function DashboardPage({
               ))}
             </select>
 
+            {/* Origin Filter */}
+            <select
+              aria-label="Filtrar painel por origem"
+              value={originFilter}
+              onChange={(e) => setOriginFilter(e.target.value as 'ALL' | 'PLATAFORMA' | 'IMPORTACAO')}
+              className="rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-1.5 text-slate-100 focus:border-cyan-400 focus:outline-none cursor-pointer"
+            >
+              <option value="ALL">Todas as Origens</option>
+              <option value="PLATAFORMA">Plataforma (Tempo Real + Manual)</option>
+              <option value="IMPORTACAO">Planilhas Importadas</option>
+            </select>
+
             {/* Vehicle Filter */}
             <select
               aria-label="Filtrar painel por veículo"
@@ -584,6 +600,7 @@ export function DashboardPage({
                 type="button"
                 onClick={() => {
                   setStatusFilter('ALL');
+                  setOriginFilter('ALL');
                   setDriverFilter('ALL');
                   setFactoryFilter('ALL');
                   setVehicleFilter('ALL');
@@ -600,6 +617,31 @@ export function DashboardPage({
           </div>
         </div>
       </div>
+
+      {periodTrips.length === 0 && scopedTrips.length > 0 && onPeriodFilterChange && (
+        <div className="rounded-2xl bg-blue-950/50 border border-cyan-400/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-slate-200">
+            Nenhuma viagem encontrada em <strong className="text-white">{PERIOD_PRESET_LABELS[periodFilter.preset]}</strong>, mas há{' '}
+            <strong className="text-cyan-300 font-mono">{scopedTrips.length}</strong> viagem(ns) registrada(s) em outros períodos.
+          </p>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onPeriodFilterChange({ preset: 'lastMonth' })}
+              className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-xs font-semibold text-cyan-200 cursor-pointer"
+            >
+              Ver mês anterior
+            </button>
+            <button
+              type="button"
+              onClick={() => onPeriodFilterChange({ preset: 'all' })}
+              className="px-3 py-1.5 rounded-xl bg-blue-600/25 hover:bg-blue-600/40 border border-blue-400/35 text-xs font-semibold text-white cursor-pointer"
+            >
+              Ver todo o período
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* =========================================================================
           SEÇÃO 1: INDICADORES PRINCIPAIS (Top 5 Cards)
@@ -697,12 +739,12 @@ export function DashboardPage({
               </div>
             </div>
 
-            <div className="mt-3 pt-3 border-t border-cyan-400/20 flex items-center justify-between text-[11px] text-cyan-200">
+            <div className="mt-3 pt-3 border-t border-cyan-400/20 flex items-center justify-between gap-2 text-[11px] text-cyan-200">
               <span>Iniciadas e no prazo</span>
               <button
                 type="button"
                 onClick={() => onNavigate('live-operations')}
-                className="font-semibold text-white hover:underline cursor-pointer"
+                className="font-semibold text-white hover:underline cursor-pointer whitespace-nowrap shrink-0"
               >
                 Ver ao vivo →
               </button>
@@ -785,12 +827,12 @@ export function DashboardPage({
               </div>
             </div>
 
-            <div className="mt-3 pt-3 border-t border-indigo-400/20 flex items-center justify-between text-[11px] text-indigo-200">
+            <div className="mt-3 pt-3 border-t border-indigo-400/20 flex items-center justify-between gap-2 text-[11px] text-indigo-200">
               <span>Agendadas para execução</span>
               <button
                 type="button"
                 onClick={() => onNavigate('scheduling')}
-                className="font-semibold text-cyan-300 hover:underline cursor-pointer"
+                className="font-semibold text-cyan-300 hover:underline cursor-pointer whitespace-nowrap shrink-0"
               >
                 Agendamentos →
               </button>
@@ -876,13 +918,17 @@ export function DashboardPage({
             <Target className="h-5 w-5 text-cyan-400 shrink-0" />
           </div>
 
-          <div className="rounded-xl bg-[#060E23]/90 border border-blue-500/20 p-3 flex items-center justify-between">
-            <div>
+          <div className="rounded-xl bg-[#060E23]/90 border border-blue-500/20 p-3 flex items-center justify-between gap-2">
+            <div className="min-w-0">
               <span className="text-[10px] uppercase font-semibold text-slate-400 block">
                 TMV / TMA / TMC Médios
               </span>
-              <span className="text-sm font-extrabold font-mono text-cyan-300 mt-0.5 block">
-                {formatKpiHours(executiveOverview.tmvHours)} · {formatKpiHours(executiveOverview.tmaHours)} · {formatKpiHours(executiveOverview.tmcHours)}
+              <span className="text-sm font-extrabold font-mono text-cyan-300 mt-0.5 block truncate">
+                {executiveOverview.tmvHours === null &&
+                executiveOverview.tmaHours === null &&
+                executiveOverview.tmcHours === null
+                  ? 'Sem registros suficientes'
+                  : `${formatKpiHours(executiveOverview.tmvHours)} · ${formatKpiHours(executiveOverview.tmaHours)} · ${formatKpiHours(executiveOverview.tmcHours)}`}
               </span>
             </div>
             <Clock className="h-5 w-5 text-cyan-400 shrink-0" />
@@ -1719,8 +1765,14 @@ export function DashboardPage({
                       </td>
 
                       {/* 4. Veículo */}
-                      <td className="py-3.5 px-3 font-mono font-semibold text-cyan-300 whitespace-nowrap">
-                        {trip.vehiclePlate}
+                      <td className="py-3.5 px-3 font-mono font-semibold whitespace-nowrap">
+                        {trip.vehiclePlate && trip.vehiclePlate !== 'PENDENTE' ? (
+                          <span className="text-cyan-300">{trip.vehiclePlate}</span>
+                        ) : (
+                          <span className="inline-flex px-1.5 py-0.5 rounded border bg-amber-500/15 text-amber-300 border-amber-400/35 text-[10px] font-semibold">
+                            Pendente
+                          </span>
+                        )}
                       </td>
 
                       {/* 5. Agendamento */}

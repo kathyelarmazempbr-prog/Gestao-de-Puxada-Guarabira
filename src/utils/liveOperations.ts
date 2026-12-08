@@ -97,11 +97,13 @@ export const ACTIVE_TRIP_STATUSES: ReadonlySet<TripStatus> = new Set<TripStatus>
   'RETORNANDO',
 ]);
 
-export function isTripActive(trip: Pick<Trip, 'status'>): boolean {
+export function isTripActive(trip: Pick<Trip, 'status' | 'dataOrigin'>): boolean {
+  if (trip.dataOrigin === 'IMPORTACAO') return false;
   return ACTIVE_TRIP_STATUSES.has(trip.status);
 }
 
-export function isTripScheduled(trip: Pick<Trip, 'status'>): boolean {
+export function isTripScheduled(trip: Pick<Trip, 'status' | 'dataOrigin'>): boolean {
+  if (trip.dataOrigin === 'IMPORTACAO') return false;
   return trip.status === 'PROGRAMADA';
 }
 

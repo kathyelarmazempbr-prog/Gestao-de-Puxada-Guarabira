@@ -13,8 +13,9 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
-import { INITIAL_SETTINGS } from '../constants/defaultSettings.ts';
+import { INITIAL_KPI_DEFINITIONS, INITIAL_SETTINGS } from '../constants/defaultSettings.ts';
 import { db, storage } from '../lib/firebase.ts';
+import { parseDateSafe, parseNumericKm } from '../utils/analytics.ts';
 import type {
   AuditLog,
   DataOriginSource,
@@ -44,6 +45,8 @@ import type {
   Vehicle,
   VehicleLastKmSummary,
 } from '../types.ts';
+import type { ParsedInputsMetadata } from '../utils/importParser.ts';
+import { parseImportDateTime } from '../utils/importParser.ts';
 import type { ImportPreviewReport } from '../utils/logisticsModules.ts';
 import {
   computeKmDriven,
@@ -156,7 +159,7 @@ function computeVehicleLastKmMapFromSnapshot(
     source: VehicleLastKmSummary['source'],
     tripNumber?: string
   ) => {
-    if (typeof km !== 'number' || !Number.isFinite(km) || km < 0) return;
+    if (!vehicleId || typeof km !== 'number' || !Number.isFinite(km) || km < 0) return;
     const d = date || '';
     const existing = map[vehicleId];
     if (!existing || d > existing.date || (d === existing.date && km > existing.km)) {
@@ -372,7 +375,6 @@ async function appendStandaloneAuditLog(params: {
     entityId: params.entityId.slice(0, 128),
     summary: params.summary.slice(0, 600),
     performedBy: user?.id || 'sistema',
-    performedByName: user?.name || 'Sistema',
     createdAt: serverTimestamp(),
   }).catch(() => undefined);
 }
@@ -418,13 +420,40 @@ function mapVehicle(raw: Record<string, unknown>): Vehicle {
   };
 }
 
+function formatLocalDateTime(dt: Date): string {
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  const ss = String(dt.getSeconds()).padStart(2, '0');
+  return `${y}-${m}-${d}T${hh}:${mm}:${ss}`;
+}
+
+function normalizeTripDateField(rawValue: unknown): string | undefined {
+  if (rawValue === null || rawValue === undefined) return undefined;
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim();
+    if (!trimmed) return undefined;
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed;
+    const parsed = parseDateSafe(trimmed);
+    return parsed ? formatLocalDateTime(parsed) : trimmed;
+  }
+  if (typeof rawValue === 'number') {
+    const parsed = parseDateSafe(rawValue);
+    return parsed ? formatLocalDateTime(parsed) : undefined;
+  }
+  const parsed = parseDateSafe(rawValue);
+  return parsed ? parsed.toISOString() : undefined;
+}
+
 function mapTrip(raw: Record<string, unknown>): Trip {
   return {
     id: String(raw.id),
     tripNumber: String(raw.tripNumber || raw.id),
     orderNumbers: Array.isArray(raw.orderNumbers) ? raw.orderNumbers.map(String) : undefined,
-    puxadaDate: typeof raw.puxadaDate === 'string' ? raw.puxadaDate : undefined,
-    agendamentoDateTime: typeof raw.agendamentoDateTime === 'string' ? raw.agendamentoDateTime : undefined,
+    puxadaDate: normalizeTripDateField(raw.puxadaDate),
+    agendamentoDateTime: normalizeTripDateField(raw.agendamentoDateTime),
     agendamentoStartTime: typeof raw.agendamentoStartTime === 'string' ? raw.agendamentoStartTime : undefined,
     agendamentoEndTime: typeof raw.agendamentoEndTime === 'string' ? raw.agendamentoEndTime : undefined,
     agendamentoImageUrl: typeof raw.agendamentoImageUrl === 'string' ? raw.agendamentoImageUrl : undefined,
@@ -442,34 +471,47 @@ function mapTrip(raw: Record<string, unknown>): Trip {
     vehicleId: String(raw.vehicleId || ''),
     vehiclePlate: String(raw.vehiclePlate || ''),
     status: (raw.status as TripStatus) || 'PROGRAMADA',
-    scheduledDate: typeof raw.scheduledDate === 'string' ? raw.scheduledDate : undefined,
+    scheduledDate: normalizeTripDateField(raw.scheduledDate),
     scheduledTime: typeof raw.scheduledTime === 'string' ? raw.scheduledTime : undefined,
-    assumedAt: typeof raw.assumedAt === 'string' ? raw.assumedAt : undefined,
+    assumedAt: normalizeTripDateField(raw.assumedAt),
     assumedBy: typeof raw.assumedBy === 'string' ? raw.assumedBy : undefined,
     assumedByName: typeof raw.assumedByName === 'string' ? raw.assumedByName : undefined,
     overrideTimeOff: typeof raw.overrideTimeOff === 'boolean' ? raw.overrideTimeOff : undefined,
-    adjustmentRequestedAt: typeof raw.adjustmentRequestedAt === 'string' ? raw.adjustmentRequestedAt : undefined,
+    adjustmentRequestedAt: normalizeTripDateField(raw.adjustmentRequestedAt),
     adjustmentRequestReason: typeof raw.adjustmentRequestReason === 'string' ? raw.adjustmentRequestReason : undefined,
-    departureDate: String(raw.departureDate || ''),
-    arrivalDate: typeof raw.arrivalDate === 'string' ? raw.arrivalDate : undefined,
-    waitStartDate: typeof raw.waitStartDate === 'string' ? raw.waitStartDate : undefined,
-    unloadingStartDate: typeof raw.unloadingStartDate === 'string' ? raw.unloadingStartDate : undefined,
-    unloadingEndDate: typeof raw.unloadingEndDate === 'string' ? raw.unloadingEndDate : undefined,
-    factoryDepartureDate: typeof raw.factoryDepartureDate === 'string' ? raw.factoryDepartureDate : undefined,
-    returnDate: typeof raw.returnDate === 'string' ? raw.returnDate : undefined,
-    endDate: typeof raw.endDate === 'string' ? raw.endDate : undefined,
-    startKm: typeof raw.startKm === 'number' ? raw.startKm : undefined,
-    startKmRecordedAt: typeof raw.startKmRecordedAt === 'string' ? raw.startKmRecordedAt : undefined,
+    departureDate: normalizeTripDateField(raw.departureDate) || '',
+    arrivalDate: normalizeTripDateField(raw.arrivalDate),
+    waitStartDate: normalizeTripDateField(raw.waitStartDate),
+    unloadingStartDate: normalizeTripDateField(raw.unloadingStartDate),
+    unloadingDate: normalizeTripDateField(raw.unloadingDate),
+    unloadingEndDate: normalizeTripDateField(raw.unloadingEndDate),
+    factoryDepartureDate: normalizeTripDateField(raw.factoryDepartureDate),
+    returnDate: normalizeTripDateField(raw.returnDate),
+    endDate: normalizeTripDateField(raw.endDate),
+    startKm: parseNumericKm(raw.startKm) ?? undefined,
+    startKmRecordedAt: normalizeTripDateField(raw.startKmRecordedAt),
     startKmRecordedBy: typeof raw.startKmRecordedBy === 'string' ? raw.startKmRecordedBy : undefined,
     startKmRecordedByName: typeof raw.startKmRecordedByName === 'string' ? raw.startKmRecordedByName : undefined,
-    endKm: typeof raw.endKm === 'number' ? raw.endKm : undefined,
-    endKmRecordedAt: typeof raw.endKmRecordedAt === 'string' ? raw.endKmRecordedAt : undefined,
+    endKm: parseNumericKm(raw.endKm) ?? undefined,
+    endKmRecordedAt: normalizeTripDateField(raw.endKmRecordedAt),
     endKmRecordedBy: typeof raw.endKmRecordedBy === 'string' ? raw.endKmRecordedBy : undefined,
     endKmRecordedByName: typeof raw.endKmRecordedByName === 'string' ? raw.endKmRecordedByName : undefined,
-    kmDriven: typeof raw.kmDriven === 'number' ? raw.kmDriven : undefined,
+    kmDriven: parseNumericKm(raw.kmDriven) ?? undefined,
     notes: typeof raw.notes === 'string' ? raw.notes : undefined,
     dataOrigin: raw.dataOrigin as DataOriginSource | undefined,
     importBatchId: typeof raw.importBatchId === 'string' ? raw.importBatchId : undefined,
+    sourceFileName: typeof raw.sourceFileName === 'string' ? raw.sourceFileName : undefined,
+    sourceSheetName: typeof raw.sourceSheetName === 'string' ? raw.sourceSheetName : undefined,
+    originalRowIndex: typeof raw.originalRowIndex === 'number' ? raw.originalRowIndex : undefined,
+    nfSaida: typeof raw.nfSaida === 'string' ? raw.nfSaida : undefined,
+    nfChegada: typeof raw.nfChegada === 'string' ? raw.nfChegada : undefined,
+    isIncomplete: typeof raw.isIncomplete === 'boolean' ? raw.isIncomplete : undefined,
+    importPendingFields: Array.isArray(raw.importPendingFields)
+      ? raw.importPendingFields.map(String)
+      : undefined,
+    importWarnings: Array.isArray(raw.importWarnings)
+      ? raw.importWarnings.map(String)
+      : undefined,
     correctionHistory: Array.isArray(raw.correctionHistory)
       ? (raw.correctionHistory as Trip['correctionHistory'])
       : undefined,
@@ -492,8 +534,8 @@ function buildAllowedTripDoc(trip: Trip, ownerUid: string, isCreate: boolean): R
     factoryCode: trip.factoryCode.slice(0, 40),
     factoryName: trip.factoryName.slice(0, 120),
     factoryUf: trip.factoryUf.slice(0, 2),
-    vehicleId: sanitizeId(trip.vehicleId),
-    vehiclePlate: trip.vehiclePlate.slice(0, 16),
+    vehicleId: trip.vehicleId ? sanitizeId(trip.vehicleId) : '',
+    vehiclePlate: (trip.vehiclePlate || '').slice(0, 16),
     status: trip.status,
     departureDate: (trip.departureDate || '').slice(0, 40),
     updatedAt: serverTimestamp(),
@@ -540,6 +582,20 @@ function buildAllowedTripDoc(trip: Trip, ownerUid: string, isCreate: boolean): R
   if (trip.notes) payload.notes = trip.notes.slice(0, 1000);
   if (trip.dataOrigin) payload.dataOrigin = trip.dataOrigin;
   if (trip.importBatchId) payload.importBatchId = trip.importBatchId.slice(0, 128);
+  if (trip.sourceFileName) payload.sourceFileName = trip.sourceFileName.slice(0, 255);
+  if (trip.sourceSheetName) payload.sourceSheetName = trip.sourceSheetName.slice(0, 80);
+  if (typeof trip.originalRowIndex === 'number' && trip.originalRowIndex >= 1) {
+    payload.originalRowIndex = Math.round(trip.originalRowIndex);
+  }
+  if (trip.nfSaida) payload.nfSaida = trip.nfSaida.slice(0, 80);
+  if (trip.nfChegada) payload.nfChegada = trip.nfChegada.slice(0, 80);
+  if (typeof trip.isIncomplete === 'boolean') payload.isIncomplete = trip.isIncomplete;
+  if (Array.isArray(trip.importPendingFields)) {
+    payload.importPendingFields = trip.importPendingFields.slice(0, 20).map((s) => String(s).slice(0, 40));
+  }
+  if (Array.isArray(trip.importWarnings)) {
+    payload.importWarnings = trip.importWarnings.slice(0, 20).map((s) => String(s).slice(0, 200));
+  }
   if (Array.isArray(trip.correctionHistory) && trip.correctionHistory.length > 0) {
     payload.correctionHistory = trip.correctionHistory.slice(-100);
   }
@@ -922,6 +978,12 @@ export const firebaseAdapter = {
         skippedDuplicateCount: Number(raw.skippedDuplicateCount || 0),
         updatedCount: Number(raw.updatedCount || 0),
         errorCount: Number(raw.errorCount || 0),
+        pendingCount: typeof raw.pendingCount === 'number' ? raw.pendingCount : undefined,
+        warningCount: typeof raw.warningCount === 'number' ? raw.warningCount : undefined,
+        periodLabels: Array.isArray(raw.periodLabels) ? raw.periodLabels.map(String) : undefined,
+        sheetsProcessed: Array.isArray(raw.sheetsProcessed)
+          ? raw.sheetsProcessed.map(String)
+          : undefined,
         summary: String(raw.summary || ''),
         warnings: Array.isArray(raw.warnings) ? raw.warnings.map(String) : [],
         importedBy: String(raw.importedBy || ''),
@@ -966,9 +1028,31 @@ export const firebaseAdapter = {
 
     const remoteSettings = settingsSnap?.exists() ? (settingsSnap.data() as Record<string, unknown>) : {};
     const extSettings = loadExtendedSettings();
+    const rawKpiDefs =
+      Array.isArray(extSettings.kpiDefinitions) && extSettings.kpiDefinitions.length > 0
+        ? extSettings.kpiDefinitions
+        : INITIAL_KPI_DEFINITIONS;
+    const normalizedKpiDefs = INITIAL_KPI_DEFINITIONS.map((defDefault) => {
+      const existing = rawKpiDefs.find((d) => d.code === defDefault.code);
+      if (!existing) return defDefault;
+      if (
+        existing.code === 'TMC' &&
+        (existing.name === 'Tempo Médio de Ciclo' || existing.formulaLabel?.includes('Chegada à Revenda'))
+      ) {
+        return defDefault;
+      }
+      return {
+        ...defDefault,
+        ...existing,
+        startEvent: existing.startEvent || defDefault.startEvent,
+        endEvent: existing.endEvent || defDefault.endEvent,
+        formulaLabel: existing.formulaLabel || defDefault.formulaLabel,
+      };
+    });
     const settings: PlatformSettings = {
       ...INITIAL_SETTINGS,
       ...extSettings,
+      kpiDefinitions: normalizedKpiDefs,
       companyName:
         typeof remoteSettings.companyName === 'string' && remoteSettings.companyName
           ? remoteSettings.companyName
@@ -980,7 +1064,9 @@ export const firebaseAdapter = {
       updatedAt: toIso(remoteSettings.updatedAt, INITIAL_SETTINGS.updatedAt),
     };
 
-    const activeVehicleIds = Array.from(new Set(trips.filter(isTripActive).map((t) => t.vehicleId)));
+    const activeVehicleIds = Array.from(
+      new Set(trips.filter(isTripActive).map((t) => t.vehicleId).filter(Boolean))
+    );
     const vehicleLastKmMap = computeVehicleLastKmMapFromSnapshot(trips, mileageLogs);
 
     const response: OperationalDataResponse = {
@@ -1494,7 +1580,7 @@ export const firebaseAdapter = {
         ? data.factories.find((f) => f.id === payload.factoryId)
         : undefined;
     const vehicle =
-      typeof payload.vehicleId === 'string'
+      typeof payload.vehicleId === 'string' && payload.vehicleId.trim() !== ''
         ? data.vehicles.find((v) => v.id === payload.vehicleId)
         : undefined;
 
@@ -1513,6 +1599,21 @@ export const firebaseAdapter = {
       vehiclePlate: vehicle?.plate ?? existing.vehiclePlate,
       updatedAt: new Date().toISOString(),
     };
+
+    if (merged.dataOrigin === 'IMPORTACAO') {
+      const remainingPending: string[] = [];
+      if (!merged.vehicleId || !merged.vehiclePlate || merged.vehiclePlate === 'PENDENTE') {
+        remainingPending.push('vehiclePlate');
+      }
+      if (!merged.departureDate) remainingPending.push('departureDate');
+      if (merged.startKm === undefined) remainingPending.push('startKm');
+      if (merged.endKm === undefined) remainingPending.push('endKm');
+      merged.importPendingFields = remainingPending;
+      merged.isIncomplete = remainingPending.length > 0;
+      if (remainingPending.length === 0) {
+        merged.importWarnings = [];
+      }
+    }
 
     const fsSnap = await getDoc(doc(db, 'trips', docId));
     const existingOwner = fsSnap.exists()
@@ -2465,8 +2566,9 @@ export const firebaseAdapter = {
     rows: Array<Record<string, unknown>>;
     mapping: Record<string, string>;
     allowOverwriteRealtime?: boolean;
+    auxInputs?: ParsedInputsMetadata;
   }): Promise<ImportPreviewReport> {
-    requireStaffWriter();
+    requireAdmin();
     const data = await getSnapshot();
     return validateAndPreviewImportRows({
       importType: payload.importType,
@@ -2475,10 +2577,12 @@ export const firebaseAdapter = {
       drivers: data.drivers,
       factories: data.factories,
       vehicles: data.vehicles,
+      users: data.users,
       trips: data.trips,
       mileageLogs: data.mileageLogs,
       mealExpenses: data.mealExpenses,
       allowOverwriteRealtime: payload.allowOverwriteRealtime,
+      auxInputs: payload.auxInputs,
     });
   },
 
@@ -2488,8 +2592,10 @@ export const firebaseAdapter = {
     rows: Array<Record<string, unknown>>;
     mapping: Record<string, string>;
     allowOverwriteRealtime?: boolean;
+    auxInputs?: ParsedInputsMetadata;
+    sheetsProcessed?: string[];
   }): Promise<ImportBatchLog> {
-    const { user, uid } = requireStaffWriter();
+    const { user, uid } = requireAdmin();
     const data = await getSnapshot();
     const preview = validateAndPreviewImportRows({
       importType: payload.importType,
@@ -2498,46 +2604,184 @@ export const firebaseAdapter = {
       drivers: data.drivers,
       factories: data.factories,
       vehicles: data.vehicles,
+      users: data.users,
       trips: data.trips,
       mileageLogs: data.mileageLogs,
       mealExpenses: data.mealExpenses,
       allowOverwriteRealtime: payload.allowOverwriteRealtime,
+      auxInputs: payload.auxInputs,
     });
 
     const batchId = makeId('imp');
+    const nowIso = new Date().toISOString();
     let insertedCount = 0;
     let skippedDuplicateCount = 0;
     let updatedCount = 0;
     let errorCount = 0;
+    let pendingCount = 0;
+    let pendingVehicleCount = 0;
+    let warningCount = 0;
     const warnings: string[] = [];
+    const linkedDriverIds = new Set<string>();
+    const linkedFactoryIds = new Set<string>();
+    const linkedVehicleIds = new Set<string>();
+
+    // Read-only official registry references: import NEVER inserts or alters drivers, factories, or vehicles.
+    const officialDrivers = data.drivers;
+    const officialFactories = data.factories;
+    const officialVehicles = data.vehicles;
+    const officialUsers = data.users;
+    const hasDriverCodeCol = Boolean(payload.mapping.driverCode);
+    const hasFactoryCodeCol = Boolean(payload.mapping.factoryCode);
+
+    type BatchWriteOp = {
+      colName: 'trips' | 'importBatches' | 'auditLogs';
+      docId: string;
+      docData: Record<string, unknown>;
+      merge?: boolean;
+    };
+    const writeOps: BatchWriteOp[] = [];
 
     for (const row of preview.rows) {
       if (row.status === 'ERROR') {
         errorCount += 1;
-        warnings.push(`Linha ${row.rowIndex}: ${row.message}`);
+        warnings.push(`Linha ${row.originalRowIndex}: ${row.message}`);
         continue;
       }
       if (row.status === 'SKIP_DUPLICATE' || row.status === 'PROTECTED_REALTIME') {
         skippedDuplicateCount += 1;
+        if (row.status === 'PROTECTED_REALTIME') {
+          warnings.push(`Linha ${row.originalRowIndex}: ${row.message}`);
+        }
         continue;
       }
+
       const mv = row.mappedValues;
+      const rawRow = payload.rows[row.rowIndex - 1] ?? {};
+      const getRawCol = (fieldKey: string): unknown => {
+        const col = payload.mapping[fieldKey];
+        return col ? rawRow[col] : mv[fieldKey];
+      };
+
       try {
-        if (payload.importType === 'TRIPS' || payload.importType === 'PRODUCTIVITY') {
-          const drv = findDriverMatch(mv.driverRef, data.drivers);
-          const fac = findFactoryMatch(mv.factoryRef, data.factories);
-          const veh = findVehicleMatch(mv.vehicleRef, data.vehicles);
-          const dep = normalizeImportDate(mv.departureDate) || '';
-          if (!drv || !fac || !veh) {
+        if (payload.importType === 'TRIPS') {
+          const drv = hasDriverCodeCol
+            ? mv.driverCode
+              ? findDriverMatch(mv.driverRef, officialDrivers, mv.driverCode, payload.auxInputs, officialUsers, false)
+              : undefined
+            : findDriverMatch(mv.driverRef, officialDrivers, undefined, payload.auxInputs, officialUsers, true);
+
+          const fac = hasFactoryCodeCol
+            ? mv.factoryCode
+              ? findFactoryMatch(mv.factoryRef, officialFactories, mv.factoryCode, payload.auxInputs, false)
+              : undefined
+            : findFactoryMatch(mv.factoryRef, officialFactories, undefined, payload.auxInputs, true);
+
+          const rawVehicleInput = mv.vehicleRef;
+          const plateClean = rawVehicleInput.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 16);
+          const veh = rawVehicleInput ? findVehicleMatch(rawVehicleInput, officialVehicles) : undefined;
+
+          if (!drv || !fac || (plateClean && !veh)) {
             errorCount += 1;
+            const missingParts: string[] = [];
+            if (!drv) missingParts.push(`Motorista (${mv.driverCode || mv.driverRef || 'vazio'})`);
+            if (!fac) missingParts.push(`Fábrica (${mv.factoryCode || mv.factoryRef || 'vazio'})`);
+            if (plateClean && !veh) missingParts.push(`Veículo (${rawVehicleInput})`);
+            warnings.push(
+              `Linha ${row.originalRowIndex}: Cadastro oficial não encontrado no Firebase: ${missingParts.join(', ')}.`
+            );
             continue;
           }
-          const startKm = parseBrNumber(mv.startKm) ?? undefined;
-          const endKm = parseBrNumber(mv.endKm) ?? undefined;
+
+          linkedDriverIds.add(drv.id);
+          linkedFactoryIds.add(fac.id);
+          if (veh) {
+            linkedVehicleIds.add(veh.id);
+          } else {
+            pendingVehicleCount += 1;
+          }
+
+          const puxadaRes = parseImportDateTime(getRawCol('departureDate'));
+          const baseDateKey = puxadaRes.dateKey;
+          const saidaRevendaRes = parseImportDateTime(getRawCol('saidaRevenda'), baseDateKey);
+          const arrivalRes = parseImportDateTime(getRawCol('arrivalDate'), baseDateKey);
+          const loadingRes = parseImportDateTime(getRawCol('unloadingStartDate'), baseDateKey);
+          const factoryDepRes = parseImportDateTime(getRawCol('factoryDepartureDate'), baseDateKey);
+          const returnRes = parseImportDateTime(getRawCol('returnDate'), baseDateKey);
+
+          const departureIso =
+            saidaRevendaRes.iso ||
+            puxadaRes.iso ||
+            arrivalRes.iso ||
+            loadingRes.iso ||
+            factoryDepRes.iso ||
+            returnRes.iso ||
+            nowIso;
+
+          const startKmRaw = parseBrNumber(getRawCol('startKm'));
+          const endKmRaw = parseBrNumber(getRawCol('endKm'));
+          const startKm = startKmRaw !== null && startKmRaw >= 0 ? startKmRaw : undefined;
+          const endKm = endKmRaw !== null && endKmRaw >= 0 ? endKmRaw : undefined;
+          const kmDriven =
+            startKm !== undefined && endKm !== undefined && endKm >= startKm
+              ? Math.round(endKm - startKm)
+              : undefined;
+
+          const periodStamp = (baseDateKey || departureIso.slice(0, 10)).replace(/-/g, '').slice(0, 6);
+          const explicitOrder = mv.orderNumber || mv.nfSaida;
           const tripId = makeId('trip');
+          const tripNumber = (
+            explicitOrder || `IMP-${periodStamp || 'HIST'}-${String(row.originalRowIndex).padStart(3, '0')}`
+          ).slice(0, 80);
+
+          if (row.pendingFields.length > 0) pendingCount += 1;
+          if (row.warnings.length > 0) {
+            warningCount += 1;
+            warnings.push(`Linha ${row.originalRowIndex}: ${row.warnings.join('; ')}`);
+          }
+
+          if (row.status === 'READY_UPDATE' && explicitOrder) {
+            const targetTrip = data.trips.find(
+              (t) =>
+                t.tripNumber.toUpperCase() === explicitOrder.toUpperCase() ||
+                (t.orderNumbers ?? []).some((o) => o.toUpperCase() === explicitOrder.toUpperCase())
+            );
+            if (targetTrip) {
+              const mergedTrip: Trip = {
+                ...targetTrip,
+                puxadaDate: targetTrip.puxadaDate || puxadaRes.dateKey || undefined,
+                arrivalDate: targetTrip.arrivalDate || arrivalRes.iso || undefined,
+                unloadingStartDate: targetTrip.unloadingStartDate || loadingRes.iso || undefined,
+                factoryDepartureDate: targetTrip.factoryDepartureDate || factoryDepRes.iso || undefined,
+                returnDate: targetTrip.returnDate || returnRes.iso || undefined,
+                endDate: targetTrip.endDate || returnRes.iso || factoryDepRes.iso || undefined,
+                startKm: targetTrip.startKm ?? startKm,
+                endKm: targetTrip.endKm ?? endKm,
+                kmDriven: targetTrip.kmDriven ?? kmDriven,
+                nfSaida: targetTrip.nfSaida || (mv.nfSaida || undefined),
+                nfChegada: targetTrip.nfChegada || (mv.nfChegada || undefined),
+                importBatchId: batchId,
+                sourceFileName: row.sourceFileName,
+                sourceSheetName: row.sourceSheetName,
+                originalRowIndex: row.originalRowIndex,
+                updatedAt: nowIso,
+              };
+              writeOps.push({
+                colName: 'trips',
+                docId: targetTrip.id,
+                docData: buildAllowedTripDoc(mergedTrip, targetTrip.createdBy || uid, false),
+                merge: true,
+              });
+              updatedCount += 1;
+              continue;
+            }
+          }
+
           const trip: Trip = {
             id: tripId,
-            tripNumber: mv.orderNumber || tripId,
+            tripNumber,
+            orderNumbers: explicitOrder ? [explicitOrder] : undefined,
+            puxadaDate: puxadaRes.dateKey || undefined,
             driverId: drv.id,
             driverCode: drv.code,
             driverName: drv.name,
@@ -2546,37 +2790,86 @@ export const firebaseAdapter = {
             factoryCode: fac.code,
             factoryName: fac.name,
             factoryUf: fac.uf,
-            vehicleId: veh.id,
-            vehiclePlate: veh.plate,
-            departureDate: dep,
-            arrivalDate: normalizeImportDate(mv.arrivalDate) || undefined,
-            returnDate: normalizeImportDate(mv.returnDate) || undefined,
-            endDate: normalizeImportDate(mv.returnDate) || undefined,
+            vehicleId: veh?.id || '',
+            vehiclePlate: veh?.plate || '',
+            departureDate: departureIso,
+            arrivalDate: arrivalRes.iso || undefined,
+            unloadingStartDate: loadingRes.iso || undefined,
+            factoryDepartureDate: factoryDepRes.iso || undefined,
+            returnDate: returnRes.iso || undefined,
+            endDate: returnRes.iso || factoryDepRes.iso || undefined,
             startKm,
             endKm,
-            kmDriven:
-              startKm !== undefined && endKm !== undefined && endKm >= startKm
-                ? Math.round(endKm - startKm)
-                : undefined,
-            status: mv.returnDate ? 'CONCLUIDA' : 'EM_DESLOCAMENTO_FABRICA',
+            kmDriven,
+            nfSaida: mv.nfSaida || undefined,
+            nfChegada: mv.nfChegada || undefined,
+            notes: mv.notes || undefined,
+            status: 'CONCLUIDA',
             dataOrigin: 'IMPORTACAO',
             importBatchId: batchId,
+            sourceFileName: row.sourceFileName,
+            sourceSheetName: row.sourceSheetName,
+            originalRowIndex: row.originalRowIndex,
+            isIncomplete: row.isIncomplete,
+            importPendingFields: row.pendingFields,
+            importWarnings: row.warnings,
             createdBy: uid,
             createdByName: user.name,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: nowIso,
+            updatedAt: nowIso,
           };
-          await setDoc(doc(db, 'trips', tripId), buildAllowedTripDoc(trip, uid, true));
+
+          writeOps.push({
+            colName: 'trips',
+            docId: tripId,
+            docData: buildAllowedTripDoc(trip, uid, true),
+          });
           insertedCount += 1;
+        } else if (payload.importType === 'MOVEMENTS') {
+          const orderNum = mv.orderNumber;
+          const existingTrip = data.trips.find(
+            (t) =>
+              t.tripNumber.toUpperCase() === orderNum.toUpperCase() ||
+              (t.orderNumbers ?? []).some((o) => o.toUpperCase() === orderNum.toUpperCase())
+          );
+          if (!existingTrip) {
+            errorCount += 1;
+            continue;
+          }
+          const updatedTrip: Trip = {
+            ...existingTrip,
+            departureDate: normalizeImportDate(getRawCol('departureDate')) || existingTrip.departureDate,
+            arrivalDate: normalizeImportDate(getRawCol('arrivalDate')) || existingTrip.arrivalDate,
+            unloadingStartDate:
+              normalizeImportDate(getRawCol('unloadingStartDate')) || existingTrip.unloadingStartDate,
+            factoryDepartureDate:
+              normalizeImportDate(getRawCol('factoryDepartureDate')) || existingTrip.factoryDepartureDate,
+            returnDate: normalizeImportDate(getRawCol('returnDate')) || existingTrip.returnDate,
+            endDate: normalizeImportDate(getRawCol('returnDate')) || existingTrip.endDate,
+            status:
+              existingTrip.returnDate || normalizeImportDate(getRawCol('returnDate'))
+                ? 'CONCLUIDA'
+                : existingTrip.status,
+            importBatchId: batchId,
+            updatedAt: nowIso,
+          };
+          writeOps.push({
+            colName: 'trips',
+            docId: existingTrip.id,
+            docData: buildAllowedTripDoc(updatedTrip, existingTrip.createdBy || uid, false),
+            merge: true,
+          });
+          updatedCount += 1;
         } else if (payload.importType === 'MILEAGE') {
-          const veh = findVehicleMatch(mv.vehicleRef, data.vehicles);
-          const dt = normalizeImportDate(mv.date)?.slice(0, 10);
-          const startKm = parseBrNumber(mv.startKm);
-          const endKm = parseBrNumber(mv.endKm);
+          const veh = findVehicleMatch(mv.vehicleRef, officialVehicles);
+          const dt = normalizeImportDate(getRawCol('date'))?.slice(0, 10);
+          const startKm = parseBrNumber(getRawCol('startKm'));
+          const endKm = parseBrNumber(getRawCol('endKm'));
           if (!veh || !dt || startKm === null || endKm === null) {
             errorCount += 1;
             continue;
           }
+          linkedVehicleIds.add(veh.id);
           await firebaseAdapter.createMileage({
             vehicleId: veh.id,
             date: dt,
@@ -2586,13 +2879,14 @@ export const firebaseAdapter = {
           });
           insertedCount += 1;
         } else if (payload.importType === 'MEALS') {
-          const drv = findDriverMatch(mv.driverRef, data.drivers);
-          const dt = normalizeImportDate(mv.date)?.slice(0, 10);
-          const amount = parseBrNumber(mv.amount);
+          const drv = findDriverMatch(mv.driverRef, officialDrivers, undefined, payload.auxInputs, officialUsers, true);
+          const dt = normalizeImportDate(getRawCol('date'))?.slice(0, 10);
+          const amount = parseBrNumber(getRawCol('amount'));
           if (!drv || !dt || amount === null) {
             errorCount += 1;
             continue;
           }
+          linkedDriverIds.add(drv.id);
           await firebaseAdapter.createMeal({
             driverId: drv.id,
             date: dt,
@@ -2602,46 +2896,108 @@ export const firebaseAdapter = {
           });
           insertedCount += 1;
         } else {
-          updatedCount += 1;
+          // PRODUCTIVITY
+          const drv = findDriverMatch(mv.driverRef, officialDrivers, undefined, payload.auxInputs, officialUsers, true);
+          const periodKey = mv.periodKey.trim();
+          if (!drv || !periodKey) {
+            errorCount += 1;
+            continue;
+          }
+          linkedDriverIds.add(drv.id);
+          await firebaseAdapter.saveGoal({
+            scope: 'MOTORISTA',
+            targetEntityId: drv.id,
+            periodKey,
+            targetTrips: parseBrNumber(getRawCol('targetTrips')) ?? undefined,
+            targetKm: parseBrNumber(getRawCol('targetKm')) ?? undefined,
+            maxMealExpense: parseBrNumber(getRawCol('maxMealExpense')) ?? undefined,
+            notes: mv.notes || undefined,
+          });
+          insertedCount += 1;
         }
       } catch (err) {
         errorCount += 1;
-        warnings.push(`Linha ${row.rowIndex}: ${err instanceof Error ? err.message : 'erro ao gravar'}`);
+        warnings.push(`Linha ${row.originalRowIndex}: ${err instanceof Error ? err.message : 'erro ao gravar'}`);
       }
     }
 
-    const summary = `Importação ${payload.importType}: ${insertedCount} inseridos, ${updatedCount} atualizados, ${skippedDuplicateCount} ignorados, ${errorCount} erros.`;
-    await setDoc(doc(db, 'importBatches', batchId), {
+    const linkageDetails =
+      payload.importType === 'TRIPS'
+        ? ` | Vínculos oficiais: ${linkedDriverIds.size} motorista(s), ${linkedFactoryIds.size} fábrica(s), ${linkedVehicleIds.size} veículo(s)${pendingVehicleCount > 0 ? ` (${pendingVehicleCount} com veículo pendente)` : ''}`
+        : '';
+    const summary = `Importação ${payload.importType}: ${insertedCount} inserido(s), ${updatedCount} atualizado(s), ${skippedDuplicateCount} ignorado(s), ${pendingCount} com pendência(s), ${errorCount} erro(s)${linkageDetails}.`;
+
+    const batchFsDoc: Record<string, unknown> = {
       id: batchId,
       importType: payload.importType,
-      fileName: payload.fileName.slice(0, 255),
-      totalRows: payload.rows.length,
+      fileName: (payload.fileName || 'planilha.xlsx').slice(0, 255),
+      totalRows: preview.totalRows,
       insertedCount,
       skippedDuplicateCount,
       updatedCount,
       errorCount,
+      pendingCount,
+      warningCount,
+      periodLabels: preview.detectedPeriods.slice(0, 36).map((s) => s.slice(0, 24)),
+      sheetsProcessed: (payload.sheetsProcessed ?? []).slice(0, 36).map((s) => s.slice(0, 80)),
       summary: summary.slice(0, 600),
-      warnings: warnings.slice(0, 200),
+      warnings: warnings.slice(0, 200).map((w) => w.slice(0, 300)),
       importedBy: uid,
       importedByName: user.name.slice(0, 120),
       createdAt: serverTimestamp(),
+    };
+    writeOps.push({ colName: 'importBatches', docId: batchId, docData: batchFsDoc });
+
+    const auditId = makeId('log');
+    writeOps.push({
+      colName: 'auditLogs',
+      docId: auditId,
+      docData: {
+        id: auditId,
+        action: 'IMPORT_SPREADSHEET',
+        entityType: 'IMPORT',
+        entityId: batchId,
+        summary: summary.slice(0, 600),
+        performedBy: uid,
+        createdAt: serverTimestamp(),
+      },
     });
+
+    // Commit in <= 400-doc Firestore writeBatch chunks for reliability and speed
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < writeOps.length; i += CHUNK_SIZE) {
+      const chunk = writeOps.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const ref = doc(db, op.colName, sanitizeId(op.docId));
+        if (op.merge) {
+          batch.set(ref, op.docData, { merge: true });
+        } else {
+          batch.set(ref, op.docData);
+        }
+      }
+      await batch.commit();
+    }
 
     cachedStandaloneData = null;
     return {
       id: batchId,
       importType: payload.importType,
       fileName: payload.fileName,
-      totalRows: payload.rows.length,
+      totalRows: preview.totalRows,
       insertedCount,
       skippedDuplicateCount,
       updatedCount,
       errorCount,
+      pendingCount,
+      warningCount,
+      periodLabels: preview.detectedPeriods,
+      sheetsProcessed: payload.sheetsProcessed,
       summary,
       warnings,
       importedBy: uid,
       importedByName: user.name,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
   },
 

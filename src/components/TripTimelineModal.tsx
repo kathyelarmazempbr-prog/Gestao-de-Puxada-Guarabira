@@ -190,7 +190,11 @@ export function TripTimelineModal({
             </div>
             <p className="text-xs text-slate-300 mt-1 truncate">
               Motorista: <strong className="text-white">{trip.driverCode} — {trip.driverName}</strong> ·{' '}
-              Veículo: <strong className="font-mono text-cyan-300">{trip.vehiclePlate}</strong> ·{' '}
+              Veículo:{' '}
+              <strong className="font-mono text-cyan-300">
+                {trip.vehiclePlate && trip.vehiclePlate !== 'PENDENTE' ? trip.vehiclePlate : 'Pendente de associação'}
+              </strong>{' '}
+              ·{' '}
               Destino: <strong className="text-white">{trip.factoryCode} — {trip.factoryName}/{trip.factoryUf}</strong>
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
@@ -210,6 +214,23 @@ export function TripTimelineModal({
                   Autorização excepcional em dia de folga
                 </span>
               )}
+              {trip.nfSaida && (
+                <span className="px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-400/30 font-mono text-slate-200">
+                  NF Saída: {trip.nfSaida}
+                </span>
+              )}
+              {trip.nfChegada && (
+                <span className="px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-400/30 font-mono text-slate-200">
+                  NF Chegada: {trip.nfChegada}
+                </span>
+              )}
+              {trip.sourceFileName && (
+                <span className="px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/15 font-mono text-slate-300">
+                  Planilha: {trip.sourceFileName}
+                  {trip.sourceSheetName ? ` (${trip.sourceSheetName})` : ''}
+                  {trip.originalRowIndex ? ` · Linha ${trip.originalRowIndex}` : ''}
+                </span>
+              )}
             </div>
           </div>
           <button
@@ -223,6 +244,34 @@ export function TripTimelineModal({
         </div>
 
         <div className="p-5 sm:p-6 space-y-5 max-h-[82vh] overflow-y-auto">
+          {(trip.isIncomplete || (trip.importWarnings && trip.importWarnings.length > 0)) && (
+            <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 p-3.5 text-xs text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <strong className="text-amber-300 flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Registro Importado com Pendência / Alerta para Conferência
+                </strong>
+                {trip.importWarnings && trip.importWarnings.length > 0 ? (
+                  <ul className="list-disc pl-4 space-y-0.5 text-amber-100/90">
+                    {trip.importWarnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>Existem campos em aberto aguardando confirmação administrativa.</p>
+                )}
+              </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setShowCorrectForm(true)}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-xs font-semibold text-amber-100 shrink-0 cursor-pointer"
+                >
+                  Ajustar Horários / KM
+                </button>
+              )}
+            </div>
+          )}
           {trip.adjustmentRequestedAt && (
             <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 p-3.5 text-xs text-amber-100">
               <strong className="text-amber-300 block mb-0.5">

@@ -878,9 +878,16 @@ export function TripModal({
 
             {/* SELEÇÃO DO VEÍCULO (com verificação de disponibilidade) */}
             <div>
-              <span className="block text-xs font-semibold text-slate-200 mb-2">
-                Selecionar Veículo / Carreta *
-              </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <span className="block text-xs font-semibold text-slate-200">
+                  Selecionar Veículo / Carreta *
+                </span>
+                {!vehicleId && editingTrip && (
+                  <span className="text-[11px] font-medium text-amber-300">
+                    Veículo pendente de associação — selecione uma carreta cadastrada
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {activeVehicles.map((v) => {
                   const selected = v.id === vehicleId;

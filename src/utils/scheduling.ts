@@ -318,7 +318,9 @@ export function validateScheduleConflicts(params: {
     }
   }
 
-  const otherTrips = trips.filter((t) => t.id !== tripIdToIgnore && t.status !== 'CANCELADA');
+  const otherTrips = trips.filter(
+    (t) => t.id !== tripIdToIgnore && t.status !== 'CANCELADA' && t.dataOrigin !== 'IMPORTACAO'
+  );
 
   // 2. Driver active trip in progress
   if (driverId && !allowSimultaneousDriverTrips && (!scheduledDate || scheduledDate <= todayKey)) {
@@ -412,7 +414,7 @@ export function validateTimeOffConflicts(params: {
   const conflicts: ScheduleConflictItem[] = [];
 
   for (const t of params.trips) {
-    if (t.driverId !== params.driverId || isTripTerminal(t)) continue;
+    if (t.driverId !== params.driverId || t.dataOrigin === 'IMPORTACAO' || isTripTerminal(t)) continue;
     const tDate = getTripScheduledDateKey(t);
     if (tDate >= start && tDate <= end) {
       conflicts.push({
@@ -523,11 +525,13 @@ export interface CategorizedDriverTrips {
 export function categorizeDriverTrips(trips: Trip[], now = new Date()): CategorizedDriverTrips {
   const todayKey = toDateKey(now);
 
-  const inProgress = trips
+  const operationalTrips = trips.filter((t) => t.dataOrigin !== 'IMPORTACAO');
+
+  const inProgress = operationalTrips
     .filter((t) => isTripActive(t))
     .sort((a, b) => (b.assumedAt || b.updatedAt).localeCompare(a.assumedAt || a.updatedAt));
 
-  const scheduled = trips
+  const scheduled = operationalTrips
     .filter((t) => t.status === 'PROGRAMADA')
     .sort((a, b) => {
       const ka = `${getTripScheduledDateKey(a)} ${getTripScheduledTime(a) || '99:99'}`;
@@ -600,7 +604,12 @@ export function buildWeeklyAgenda(
     const shortLabel = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
 
     const dayTrips = trips
-      .filter((t) => t.status !== 'CANCELADA' && getTripScheduledDateKey(t) === dateKey)
+      .filter(
+        (t) =>
+          t.status !== 'CANCELADA' &&
+          t.dataOrigin !== 'IMPORTACAO' &&
+          getTripScheduledDateKey(t) === dateKey
+      )
       .sort((a, b) => getTripScheduledTime(a).localeCompare(getTripScheduledTime(b)));
 
     const dayTimeOffs = timeOffs.filter((tf) => isDateInTimeOff(dateKey, tf));

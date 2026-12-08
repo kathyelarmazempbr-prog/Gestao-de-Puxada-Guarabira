@@ -8,12 +8,14 @@ import {
   computeDynamicRankings,
   computeFactoryKpiRows,
   computeKpiDashboardCards,
+  computeKpiMonthlySeries,
   DEFAULT_KPI_GLOBAL_FILTER,
   evaluateKpiDelta,
   filterTripsForKpis,
   formatKpiHours,
+  getDefinitionByCode,
 } from './kpiEngine.ts';
-import { INSUFFICIENT_DATA_LABEL } from './analytics.ts';
+import { INSUFFICIENT_DATA_LABEL, isTripRealized, parseDateSafe, parseNumericKm } from './analytics.ts';
 
 function makeTrip(overrides: Partial<Trip>): Trip {
   return {
@@ -295,4 +297,159 @@ test('official KPI formulas (TMV, TMA, TMC, TME) calculate exact fictional hours
   });
   assert.equal(aggregateKpi([invalidTimeTrip], tmvDef).value, null);
 });
+
+test('imported trips without NF/vehicle/scheduling fields are recognized and evaluated per KPI', () => {
+  const importedPartial = makeTrip({
+    id: 'IMP-202611-007',
+    tripNumber: 'IMP-202611-007',
+    dataOrigin: 'IMPORTACAO',
+    status: 'EM_ROTA', // Non-cancelled trip with valid returnDate counts as concluded
+    vehicleId: '',
+    vehiclePlate: '',
+    nfSaida: undefined,
+    nfChegada: undefined,
+    scheduledDate: undefined,
+    departureDate: '2026-11-20T05:00',
+    arrivalDate: '2026-11-20T09:00',
+    unloadingStartDate: undefined,
+    factoryDepartureDate: undefined,
+    returnDate: '2026-11-21T11:00', // TMV = 30h
+    kmDriven: 356,
+  });
+
+  assert.equal(isTripRealized(importedPartial), true);
+
+  const decRef = new Date(2026, 11, 7, 12, 0, 0);
+  const cardsNov = computeKpiDashboardCards(
+    [importedPartial],
+    [], // Empty definitions must fallback safely to INITIAL_KPI_DEFINITIONS
+    { ...DEFAULT_KPI_GLOBAL_FILTER, period: { preset: 'lastMonth' } },
+    decRef
+  );
+
+  const tmv = cardsNov.find((c) => c.definition.code === 'TMV')!;
+  const km = cardsNov.find((c) => c.definition.code === 'KM')!;
+  const tme = cardsNov.find((c) => c.definition.code === 'TME')!;
+  const tma = cardsNov.find((c) => c.definition.code === 'TMA')!;
+
+  assert.equal(tmv.current.totalTrips, 1);
+  assert.equal(tmv.current.consideredCount, 1);
+  assert.equal(tmv.current.value, 30);
+  assert.equal(km.current.consideredCount, 1);
+  assert.equal(km.current.value, 356);
+  // Missing timestamps yield null (Dados insuficientes), never 0
+  assert.equal(tme.current.value, null);
+  assert.equal(tme.current.consideredCount, 0);
+  assert.equal(tma.current.value, null);
+});
+
+test('parses Firestore Timestamp-like objects, BR strings, Excel serials, and formatted KMs', () => {
+  const tsLike = { toDate: () => new Date(2026, 10, 10, 6, 0, 0) };
+  const secLike = { seconds: Math.floor(new Date(2026, 10, 10, 10, 0, 0).getTime() / 1000), nanoseconds: 0 };
+  assert.equal(parseDateSafe(tsLike)?.getFullYear(), 2026);
+  assert.equal(parseDateSafe(secLike)?.getHours(), 10);
+  assert.equal(parseDateSafe('10/11/2026 08:30')?.getMonth(), 10);
+  assert.equal(parseDateSafe('10/11/2026 08:30')?.getMinutes(), 30);
+  assert.equal(parseDateSafe(46336.25)?.getFullYear(), 2026);
+  assert.equal(parseNumericKm('1.177 km'), 1177);
+  assert.equal(parseNumericKm('356'), 356);
+});
+
+test('entity matching supports official IDs and official codes/plates, plus origin and month/year filters', () => {
+  const trips: Trip[] = [
+    makeTrip({
+      id: 'imp-1',
+      dataOrigin: 'IMPORTACAO',
+      factoryId: 'legacy-fac-id',
+      factoryCode: '0950', // Leading zero code
+      driverId: 'legacy-drv-id',
+      driverCode: '9013',
+      vehicleId: 'legacy-veh-id',
+      vehiclePlate: 'RLT-5J54',
+      departureDate: '2026-11-02T05:00',
+      returnDate: '2026-11-03T11:00',
+      kmDriven: 355,
+    }),
+    makeTrip({
+      id: 'plat-1',
+      dataOrigin: 'TEMPO_REAL',
+      factoryId: '436',
+      factoryCode: '436',
+      driverId: 'drv-9013',
+      driverCode: '9013',
+      vehicleId: 'veh-RLU3F59',
+      vehiclePlate: 'RLU3F59',
+      departureDate: '2025-05-10T06:00',
+      returnDate: '2025-05-11T10:00',
+      kmDriven: 1177,
+    }),
+  ];
+
+  const decRef = new Date(2026, 11, 7, 12, 0, 0);
+  const lookup = {
+    factories: INITIAL_FACTORIES,
+    drivers: INITIAL_DRIVERS,
+    vehicles: INITIAL_VEHICLES,
+  };
+
+  // Match official factory '950' and vehicle 'veh-RLT5J54' by code/plate
+  const facFiltered = filterTripsForKpis(
+    trips,
+    {
+      ...DEFAULT_KPI_GLOBAL_FILTER,
+      period: { preset: 'all' },
+      factoryId: '950',
+      driverId: 'drv-9013',
+      vehicleId: 'veh-RLT5J54',
+    },
+    decRef,
+    lookup
+  );
+  assert.equal(facFiltered.length, 1);
+  assert.equal(facFiltered[0].id, 'imp-1');
+
+  // Origin filters
+  const impOnly = filterTripsForKpis(
+    trips,
+    { ...DEFAULT_KPI_GLOBAL_FILTER, period: { preset: 'all' }, originFilter: 'IMPORTACAO' },
+    decRef,
+    lookup
+  );
+  assert.equal(impOnly.length, 1);
+  assert.equal(impOnly[0].id, 'imp-1');
+
+  const platOnly = filterTripsForKpis(
+    trips,
+    { ...DEFAULT_KPI_GLOBAL_FILTER, period: { preset: 'all' }, originFilter: 'PLATAFORMA' },
+    decRef,
+    lookup
+  );
+  assert.equal(platOnly.length, 1);
+  assert.equal(platOnly[0].id, 'plat-1');
+
+  // Specific month anchor in 2025 includes 2025-05 in monthly series
+  const series2025 = computeKpiMonthlySeries(
+    trips,
+    INITIAL_KPI_DEFINITIONS,
+    { factoryId: 'ALL', driverId: 'ALL', vehicleId: 'ALL', originFilter: 'ALL' },
+    6,
+    decRef,
+    'ALL',
+    lookup,
+    '2025-05'
+  );
+  const may25 = series2025.find((p) => p.monthKey === '2025-05');
+  assert.ok(may25);
+  assert.equal(may25.tripsCount, 1);
+  assert.equal(may25.KM.value, 1177);
+
+  // getDefinitionByCode fills missing startEvent/endEvent
+  const brokenDef = getDefinitionByCode(
+    [{ ...INITIAL_KPI_DEFINITIONS[0], startEvent: undefined, endEvent: undefined }],
+    'TMV'
+  );
+  assert.equal(brokenDef.startEvent, 'departureDate');
+  assert.equal(brokenDef.endEvent, 'returnDate');
+});
+
 
